@@ -1,44 +1,5 @@
 # Project Plan: Open-Source Self-Hosted Voice Agent Platform
 
-## Working Names
-
-### Top Picks
-
-1. **EchoCore** ⭐ *(Current Favorite)*
-
-   * The core infrastructure for voice AI.
-   * Short, memorable, and developer-focused.
-
-2. **AgentOS Voice**
-
-   * Positions the platform as an operating system for voice agents.
-
-3. **VoxForge**
-
-   * "Forge" represents building and deploying voice agents.
-
-4. **Orion Voice**
-
-   * Modern, scalable infrastructure branding.
-
-5. **ConverseOS**
-
-   * Focused on conversations rather than just speech.
-
-6. **VoiceStack**
-
-   * Clear infrastructure positioning.
-
-7. **Aural**
-
-   * Minimal and brandable.
-
-8. **OpenVoice Platform**
-
-   * Simple and descriptive (subject to trademark availability).
-
----
-
 # Vision
 
 Build the **best open-source, self-hosted platform for creating, deploying, and managing production-grade AI voice agents.**
