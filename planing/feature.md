@@ -69,6 +69,8 @@ Voice Agent Platform is a self-hosted, open-source system for creating, deployin
    - Agent personas
    - Prompt versioning
 
+> See [Platform Research](platform_research.md) for the cross-platform technical-primitive deep dive, [Feature Modules](feature_modules.md) for the platform-wide module map (Agent Runtime, Conversation/Turn Manager, all tool types, Handoff, Knowledge, Memory, Workflow, Guardrails, Telephony, Provider Abstraction), and [Engineering Modules](engineering_modules.md) for the implementable module spec of the Tool System, Agent Handoff, Knowledge Engine, and Conversation Engine.
+
 5. **Phase 5 — Ecosystem**
    - Plugin marketplace
    - Community providers and tools

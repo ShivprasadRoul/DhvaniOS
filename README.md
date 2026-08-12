@@ -260,13 +260,27 @@ Not building initially — planned for later:
 
 ## Getting Started
 
-> Setup instructions coming soon — Phase 1 (MVP) is in progress.
+Clone the repo and run locally with Python and `uvicorn`.
 
 ```bash
-# Placeholder — will be updated once the Docker-based self-host setup lands
-git clone <repo-url>
-cd voice-agent-platform
-docker compose up
+git clone https://github.com/ShivprasadRoul/DhvaniOS
+cd DhvaniOS
+python3 -m venv .venv
+source .venv/bin/activate
+python -m pip install --upgrade pip
+python -m pip install uvicorn
+```
+
+If the app is later exposed as a FastAPI or ASGI app in `main.py`, start the development server with:
+
+```bash
+uvicorn main:app --reload --host 0.0.0.0 --port 8000
+```
+
+If the project is still a simple script, run:
+
+```bash
+python main.py
 ```
 
 ## Contributing
