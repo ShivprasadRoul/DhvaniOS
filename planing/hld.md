@@ -2,6 +2,13 @@
 
 Status: draft, reflects current thinking. Items marked **(future)** or **(TBD)** are intentionally not implemented yet but are placed in the diagram so the design isn't blindsided later.
 
+> **Companion docs:**
+> - [Platform Research](platform_research.md) — cross-platform research across ElevenAgents, LiveKit, Vapi, Retell, Bland, Pipecat, Deepgram, and OpenAI Realtime-style architectures: layers, ~18 technical subsystems, granular capability breakdowns, comparison matrix, and P0/P1/P2/P3 priorities.
+> - [Feature Modules](feature_modules.md) — the full platform-wide capability map: Agent Runtime, Conversation/Turn Manager, every tool type (function, webhook, client, system, MCP, provider, code-execution), Handoff + Human Transfer, Knowledge/RAG, Memory, Workflow, Guardrails, Evaluation, Telephony, Events, Provider Abstraction, and P0/P1/P2 priorities.
+> - [Engineering Modules](engineering_modules.md) — the thinkable/testable decomposition of Agent Orchestration / Tool Runtime into implementable modules with ownership boundaries.
+>
+> Keep **Agent Runtime, Tool Engine, Provider Adapters, Transport, and Control Plane as separate architectural boundaries** so the platform never becomes tightly coupled to ElevenLabs/LiveKit/Vapi concepts.
+
 ---
 
 ## 1. Architecture Diagram
@@ -115,8 +122,8 @@ flowchart TB
 | TURN/STUN | **To research** | Needed for WebRTC to work when either side is behind NAT (which is most real networks). See §4 for a plain explanation. |
 | Load Balancer | **To research / TBD** | Only becomes necessary once you run more than one WebRTC Server instance and need to route a client to the right one, or spread load. |
 | Redis Session Manager | Implemented in design | Ephemeral, per-session runtime state only. |
-| Agent Orchestration | Implemented in design | Owns the STT→LLM→TTS loop and tool dispatch. |
-| Tool Runtime | Implemented in design | Two tool types: **client tools** (signal the client to do something) and **system tools** (run on the backend). |
+| Agent Orchestration | Implemented in design | Owns the STT→LLM→TTS loop and tool dispatch. Decomposed into Agent Runtime, Session/Conversation/Turn/Context managers, Tool Engine, Handoff Manager, Workflow, and more — see [Feature Modules](feature_modules.md) and [Engineering Modules](engineering_modules.md). |
+| Tool Runtime | Implemented in design | Tool System conforms to a common `ToolDefinition` interface. Types: **function** (in-process), **http/webhook** (external service), **client** (signal the user's browser/app — does *not* execute), **system** (control the conversation), **MCP** (external MCP server), plus future **provider** and **code-execution** tools. Shared executor handles validation, permission, approval, timeout, retry, cancellation, async/background, and result processing — see [Feature Modules](feature_modules.md#3-tool-system) and [Engineering Modules](engineering_modules.md#2-tool-system). |
 | Memory Engine | Implemented in design, opt-in | Scoped per agent, spans multiple sessions, enabled per-agent by the user. |
 | Vector Store | **Diagram only — not building yet** | Placeholder for future RAG/knowledge base work. Marked explicitly so it's not forgotten, but adds no weight to MVP. |
 | Queue + Workers | Implemented in design | Multiple worker types (transcript, audio-stitch, analytics, and room for more), not a single worker process. |

@@ -32,6 +32,8 @@
 - Communication layer for routing events between components.
 - Shared models, schemas, and utilities used by all modules.
 
+> Module-level ownership boundaries (Agent Runtime, Tool System, Conversation Engine, Handoff, Knowledge Engine) are specified in [Engineering Modules](engineering_modules.md); the platform-wide module map and P0/P1/P2 priorities are in [Feature Modules](feature_modules.md); the research-backed `core/` structure (§52) is in [Platform Research](platform_research.md).
+
 ## 5. Cross-cutting concerns
 - Logging, monitoring, and tracing across API, workers, and WebRTC.
 - Configuration management for environments and secrets.

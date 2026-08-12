@@ -96,6 +96,8 @@ Tracking doc for build-out across phases. Check items off as they land.
 - [ ] HTTP tool support
 - [ ] Tool call logging / analytics
 
+> Tool System spec (common `ToolDefinition` interface, per-type modules, executor lifecycle, execution policies) is defined in [Engineering Modules](engineering_modules.md); the full tool-type map plus P0/P1/P2 priorities are in [Feature Modules](feature_modules.md); granular capability research is in [Platform Research](platform_research.md).
+
 ### Agent Personas & Prompting
 - [ ] Prompt versioning
 - [ ] Persona templates
@@ -110,6 +112,8 @@ Tracking doc for build-out across phases. Check items off as they land.
 - [ ] MCP server integration for tools
 - [ ] Agent templates library
 - [ ] Public provider/tool registry docs
+
+> MCP Tool module — client, connection, discovery, adapter, executor — is specified in [Engineering Modules](engineering_modules.md#7-mcp-tool).
 
 ---
 
