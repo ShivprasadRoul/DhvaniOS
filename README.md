@@ -1,4 +1,4 @@
-# Voice Agent Platform
+#  Voice Agent Platform
 
 **The best open-source, self-hosted platform for creating, deploying, and managing production-grade AI voice agents.**
 
