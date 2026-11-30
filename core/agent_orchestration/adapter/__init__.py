@@ -18,6 +18,7 @@ from core.agent_orchestration.adapter.VectorStore.vectorStoreProvider import (
     VectorStoreProvider,
 )
 from core.agent_orchestration.adapter.VectorStore.vectorStoreService import VectorStoreService
+from core.agent_orchestration.adapter.factory import AdapterRegistry, AdapterFactory
 from core.agent_orchestration.adapter.schema.llm_types import (
     LLMRequest,
     LLMResponse,
@@ -64,6 +65,8 @@ from core.agent_orchestration.adapter.schema.stt_types import (
 )
 
 __all__ = [
+    "AdapterRegistry",
+    "AdapterFactory",
     "LLMProvider",
     "LLMService",
     "STTProvider",

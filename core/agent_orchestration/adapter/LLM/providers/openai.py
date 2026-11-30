@@ -15,6 +15,7 @@ from core.agent_orchestration.adapter.schema.llm_types import (
     ErrorEvent,
     FinishReason,
     LLMCapabilities,
+    LLMEvent,
     LLMRequest,
     LLMResponse,
     Message,

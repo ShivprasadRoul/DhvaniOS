@@ -120,14 +120,14 @@ class AdapterFactory:
         return LLMService(provider=provider)
 
     @staticmethod
-    def create_stt_service(config: Any, provider: STTProvider) -> STTService:
-        """Create an STT service from configuration and provider."""
-        return STTService(config=config, provider=provider)
+    def create_stt_service(provider: STTProvider) -> STTService:
+        """Create an STT service from a provider instance."""
+        return STTService(provider=provider)
 
     @staticmethod
-    def create_tts_service(config: Any, provider: TTSProvider) -> TTSService:
-        """Create a TTS service from configuration and provider."""
-        return TTSService(config=config, provider=provider)
+    def create_tts_service(provider: TTSProvider) -> TTSService:
+        """Create a TTS service from a provider instance."""
+        return TTSService(provider=provider)
 
     @staticmethod
     def create_storage_service(config: Any, provider: StorageProvider) -> StorageService:

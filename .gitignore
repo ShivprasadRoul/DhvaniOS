@@ -87,3 +87,6 @@ temp/
 htmlcov/
 coverage.xml
 *.cover
+
+# Local secrets (copy dev/dev.env.example)
+dev/dev.env

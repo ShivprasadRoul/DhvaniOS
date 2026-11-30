@@ -1,8 +1,17 @@
 """Adapter configuration schemas."""
 
-from core.agent_orchestration.adapter.schema.llm_adapter_schema import LLMAdapterSchema
-from core.agent_orchestration.adapter.schema.stt_adapter_schema import STTAdapterSchema
-from core.agent_orchestration.adapter.schema.tts_adapter_schema import TTSAdapterSchema
+# Pydantic schemas (require pydantic)
+try:
+    from core.agent_orchestration.adapter.schema.llm_adapter_schema import LLMAdapterSchema
+    from core.agent_orchestration.adapter.schema.stt_adapter_schema import STTAdapterSchema
+    from core.agent_orchestration.adapter.schema.tts_adapter_schema import TTSAdapterSchema
+except ImportError:
+    # Pydantic not available - these schemas won't be usable
+    LLMAdapterSchema = None
+    STTAdapterSchema = None
+    TTSAdapterSchema = None
+
+# Dataclass schemas (no dependencies)
 from core.agent_orchestration.adapter.schema.llm_types import (
     LLMRequest,
     LLMResponse,
@@ -52,6 +61,22 @@ from core.agent_orchestration.adapter.schema.stt_types import (
     WarningEvent as STTWarningEvent,
     ErrorEvent as STTErrorEvent,
     CompletedEvent as STTCompletedEvent,
+)
+from core.agent_orchestration.adapter.schema.tts_types import (
+    TTSConfig,
+    TTSRequest,
+    TTSEvent,
+    TTSCapabilities,
+    AudioOutputConfig,
+    VoiceConfig,
+    OutputFormat,
+    AudioChunk,
+    SynthesisStartedEvent,
+    AudioChunkEvent,
+    SynthesisCompletedEvent,
+    SynthesisCancelledEvent,
+    WarningEvent as TTSWarningEvent,
+    ErrorEvent as TTSErrorEvent,
 )
 
 __all__ = [
@@ -104,4 +129,18 @@ __all__ = [
     "STTWarningEvent",
     "STTErrorEvent",
     "STTCompletedEvent",
+    "TTSConfig",
+    "TTSRequest",
+    "TTSEvent",
+    "TTSCapabilities",
+    "AudioOutputConfig",
+    "VoiceConfig",
+    "OutputFormat",
+    "AudioChunk",
+    "SynthesisStartedEvent",
+    "AudioChunkEvent",
+    "SynthesisCompletedEvent",
+    "SynthesisCancelledEvent",
+    "TTSWarningEvent",
+    "TTSErrorEvent",
 ]

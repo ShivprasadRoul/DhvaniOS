@@ -46,9 +46,9 @@ class OpenAISTTProvider(STTProvider, BatchSTTProvider):
     def _get_client(self) -> httpx.AsyncClient:
         if self._client is None:
             self._client = httpx.AsyncClient(
-                base_url=self._base_url,
+                base_url=self.base_url,
                 headers={"Authorization": f"Bearer {self.api_key}"},
-                timeout=self._config.timeout if self._config else 30,
+                timeout=self._config.metadata.get("timeout", 30) if self._config else 30,
             )
         return self._client
 

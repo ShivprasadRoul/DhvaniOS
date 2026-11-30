@@ -43,7 +43,7 @@ class ElevenLabsSTTProvider(STTProvider, BatchSTTProvider):
             self._client = httpx.AsyncClient(
                 base_url=self.base_url,
                 headers={"xi-api-key": self.api_key},
-                timeout=self._config.timeout if self._config else 30,
+                timeout=self._config.metadata.get("timeout", 30) if self._config else 30,
             )
         return self._client
 
@@ -86,7 +86,7 @@ class ElevenLabsSTTProvider(STTProvider, BatchSTTProvider):
             if self._config and self._config.language and self._config.language != "auto":
                 data["language_code"] = self._config.language
 
-            if self._config and self._config.diarize:
+            if self._config and self._config.diarization:
                 data["speaker_labels"] = "true"
 
             response = await client.post(
@@ -148,7 +148,7 @@ class ElevenLabsSTTProvider(STTProvider, BatchSTTProvider):
         if cfg and cfg.language and cfg.language != "auto":
             data["language_code"] = cfg.language
 
-        if cfg and cfg.diarize:
+        if cfg and cfg.diarization:
             data["speaker_labels"] = "true"
 
         response = await client.post("/speech-to-text", files=files, data=data)

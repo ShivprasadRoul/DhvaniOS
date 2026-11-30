@@ -180,7 +180,7 @@ class GoogleTTSProvider(TTSProvider):
             multi_voice=False,
             sound_effects=False,
             music_generation=False,
-            max_length=5000,
+            max_text_length=5000,
             supported_output_formats=[
                 OutputFormat.MP3,
                 OutputFormat.WAV,
