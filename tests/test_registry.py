@@ -7,7 +7,7 @@ from core.runtime.registry import ProviderError, available, build_service
 
 FAKE_SECRETS = {
     k: "test-key"
-    for k in ("DEEPGRAM_API_KEY", "ELEVENLABS_API_KEY", "OPENAI_API_KEY", "CARTESIA_API_KEY", "MURF_API_KEY")
+    for k in ("DEEPGRAM_API_KEY", "ELEVENLABS_API_KEY", "OPENAI_API_KEY", "CARTESIA_API_KEY", "MURF_API_KEY", "HUME_API_KEY")
 }
 
 
@@ -65,3 +65,17 @@ def test_http_llm_is_a_brain_and_needs_url():
     assert isinstance(build_service("llm", config, system_prompt="sys"), BrainLLMService)
     with pytest.raises(ProviderError, match="options.url"):
         build_service("llm", AgentConfig(llm=ProviderChoice(provider="http")))
+
+
+def test_hume_is_bridged_with_configurable_sample_rate():
+    choice = ProviderChoice(provider="hume", voice="Kora", options={"sample_rate": 24000, "description": "upbeat"})
+    service = build_service("tts", AgentConfig(tts=choice), secrets={"HUME_API_KEY": "k"})
+    assert isinstance(service, BridgedTTSService)
+    assert service.provider.sample_rate == 24000
+    payload = service.provider.build_payload("hi", service._voice)
+    assert payload["utterances"][0]["description"] == "upbeat" and "sample_rate" not in payload
+
+
+def test_hume_needs_its_key():
+    with pytest.raises(ProviderError, match="HUME_API_KEY"):
+        build_service("tts", AgentConfig(tts=ProviderChoice(provider="hume")), secrets={})

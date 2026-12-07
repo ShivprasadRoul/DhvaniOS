@@ -47,7 +47,7 @@ TTS = {
 
 Trade-off: bridged providers get streaming, interruption and transcripts, but not native-only extras (word-timestamp alignment, vendor endpointing) unless the interface grows to carry them. The bridge is for vendors Pipecat lacks, not a replacement for its services.
 
-## Target structure (as built in Phase B)
+## Target structure (as built, Phases B–C)
 
 ```
 core/
@@ -59,6 +59,7 @@ core/
   providers/             # Pipecat-free vendor interfaces + vendors Pipecat lacks
     base.py              # STTProvider, TTSProvider, Transcript, STTSettings, VoiceSettings
     murf.py              # Murf Falcon 2.1 streaming TTS (bridged)
+    hume.py              # Hume Octave streaming TTS (bridged; not yet tested with a real key)
   runtime/               # the only package that imports pipecat
     registry.py          # provider name -> native Pipecat service OR bridged provider
     bridge.py            # BridgedSTTService / BridgedTTSService
@@ -66,16 +67,18 @@ core/
     tools.py             # Tool -> Pipecat FunctionSchema, per-turn tool-loop cap
     builder.py           # build_pipeline(agent, transport) -> AgentPipeline; build_worker()
     session.py           # run_session(agent, transport): greeting, disconnect, run
-  adapter/
+  README.md              # runtime + "how to add a provider" docs (replaces ADAPTER_MODULE_DOCS.md)
+  agent_orchestration/adapter/
     Storage/             # KEEP (Pipecat has no equivalent)
     VectorStore/         # KEEP (Phase 4)
 dev/run_agent.py         # local runner (`--brain rules` for the custom-brain example)
-tests/                   # 46 unit tests, no network
+dev/decode-spike/        # structured interview brain driven by a Decode study graph
+tests/                   # 75 unit tests, no network
 src/
   api/                   # Phase D: agent CRUD, session start, WebRTC offer / WebSocket endpoints
 ```
 
-Still to come: `observers.py` (transcripts/usage -> Postgres + OTel, Phase D) and `providers/hume.py` (Phase C).
+Still to come: `observers.py` (transcripts/usage -> Postgres + OTel, Phase D).
 
 ## Custom agents in the LLM slot ("brains")
 
@@ -89,7 +92,7 @@ Anyone can replace the LLM step with their own agent; the runtime still does spe
 
 `BrainRequest` carries the composed system prompt (`instructions`), the user/assistant history (`messages`), the agent's `tools` (callable by the brain via `await tool.execute(args)`), `session_id` and `metadata`. Text is streamed: speech starts on the first sentence; an interruption cancels the generator. With a brain, native LLM tool-calling is off (the brain owns tool use). HTTP contract: `POST {instructions, messages, session_id, metadata}` → `text/plain` (streamed) or `{"text": "..."}`.
 
-## What happens to existing code
+## What happens to existing code (done in Phase C)
 
 | Current | Action | Replaced by |
 |---|---|---|
@@ -156,9 +159,13 @@ Original scope (2–3 days): Build `core/providers/` (slim `STTProvider` / `TTSP
 
 *Exit:* `VoiceAgent(...)` → running Pipecat session, with one native and one bridged TTS working.
 
-**C — Delete old code (½ day).** Remove `core/agent_orchestration/agent` (ported), `pipeline/`, `adapter/LLM`, the STT/TTS provider files Pipecat covers natively, the services, the `*_types.py` schemas and `factory.py`; port Hume TTS to `providers/hume.py`; update `pyproject.toml`, `ADAPTER_MODULE_DOCS.md` (rewrite as "how to add a provider": native entry vs bridged class), `tracker.md`. *Exit:* everything imports, pyright clean for `core/`, tests pass.
+**C — status: ✅ done (2026-12-04).** Deleted `agent_orchestration/{agent,pipeline}`, `adapter/{LLM,STT,TTS}`, `factory.py`, `adapter/examples.py`, the llm/stt/tts schemas and `ADAPTER_MODULE_DOCS.md`; removed the empty `speech_engine/` and `webrtc_connection/`. `adapter/` now exports only Storage + VectorStore. Ported Hume to `core/providers/hume.py` (Octave `/v0/tts/stream/file`, PCM 48 kHz, registered as bridged `hume`); **its request shape is unverified: Hume's docs were unreachable and there is no HUME_API_KEY**, so try it live before relying on it. Wrote `core/README.md`. 75 tests pass; pyright clean for all of `core/`. `pyproject.toml` needed no change (nothing removed was a dependency); `langchain` is still unused (open decision).
 
-**D — Phase 1 platform on top (continues the tracker).** FastAPI app in `src/`: agent CRUD → Postgres; `POST /sessions` → WebRTC offer/answer (or WebSocket) that loads the agent and calls `run_session`; transcript observer → `messages` table; Redis for live session state; docker-compose.
+Original scope (½ day): Remove `core/agent_orchestration/agent` (ported), `pipeline/`, `adapter/LLM`, the STT/TTS provider files Pipecat covers natively, the services, the `*_types.py` schemas and `factory.py`; port Hume TTS to `providers/hume.py`; update `pyproject.toml`, `ADAPTER_MODULE_DOCS.md` (rewrite as "how to add a provider": native entry vs bridged class), `tracker.md`. *Exit:* everything imports, pyright clean for `core/`, tests pass.
+
+**D — status: ✅ first cut done (2026-12-04).** FastAPI app in `src/` (see `src/README.md`): agent CRUD and sessions in Postgres via async SQLAlchemy (SQLite locally and in tests); WebRTC signalling at `/sessions/{id}/api/offer` using Pipecat's contract, so Pipecat clients and the prebuilt UI work unchanged (`/agents/{id}/client`); `SessionManager` runs each call, writes the transcript from the conversation context (typed and spoken turns) and records status/end reason; live state in Redis; per-process session cap; Dockerfile + docker-compose; optional OTel tracing. `run_session` gained `SessionHooks` and `SessionControl`; the registry gained `check_service` for a pre-flight key check. 92 tests pass; pyright clean for `core/`, `src/`, `dev/`. Verified live in the browser: agent created via API, call over WebRTC, greeting + two typed turns stored in order, hang-up → `ended/completed`, `POST /end` on a live call → `ended_by_api`. **Not yet run:** Postgres/Redis containers (Docker engine off; Postgres DDL compiles), an OTLP collector, spoken input through the API (pane has no mic). Still open: WebSocket transport (telephony), auth (Phase 2), Alembic migrations.
+
+Original scope: FastAPI app in `src/`: agent CRUD → Postgres; `POST /sessions` → WebRTC offer/answer (or WebSocket) that loads the agent and calls `run_session`; transcript observer → `messages` table; Redis for live session state; docker-compose.
 
 ## Risks
 

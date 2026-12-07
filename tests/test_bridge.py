@@ -127,3 +127,53 @@ async def test_murf_error_is_raised_with_detail():
     with pytest.raises(RuntimeError, match="401: invalid api key"):
         _ = [c async for c in provider.stream("Hi", VoiceSettings())]
     await provider.close()
+
+
+# -- Hume (Octave) -----------------------------------------------------------
+
+from core.providers.hume import HumeTTSProvider  # noqa: E402
+
+
+def _hume(handler) -> HumeTTSProvider:
+    return HumeTTSProvider("k", transport=httpx.MockTransport(handler))
+
+
+async def test_hume_streams_pcm_with_named_voice():
+    seen = {}
+
+    def handler(request: httpx.Request):
+        seen["url"] = str(request.url)
+        seen["key"] = request.headers["x-hume-api-key"]
+        seen["body"] = httpx.Response(200, content=request.read()).json()
+        return httpx.Response(200, content=b"\x03\x04" * 3000)
+
+    provider = _hume(handler)
+    voice = VoiceSettings(voice="Kora", model="2", options={"description": "calm, warm", "speed": 1.1})
+    chunks = [c async for c in provider.stream("Hello", voice)]
+    assert b"".join(chunks) == b"\x03\x04" * 3000
+    assert seen["url"] == "https://api.hume.ai/v0/tts/stream/file" and seen["key"] == "k"
+    assert seen["body"] == {
+        "utterances": [
+            {"text": "Hello", "voice": {"name": "Kora", "provider": "HUME_AI"}, "description": "calm, warm", "speed": 1.1}
+        ],
+        "format": {"type": "pcm"},
+        "instant_mode": True,
+        "version": "2",
+    }
+    assert provider.sample_rate == 48000
+    await provider.close()
+
+
+def test_hume_voice_id_and_overrides():
+    provider = HumeTTSProvider("k")
+    voice_id = "5bb7de05-c8fe-426a-8fcc-ba4fc4ce9f9c"
+    body = provider.build_payload("Hi", VoiceSettings(voice=voice_id, options={"provider": "CUSTOM_VOICE", "instant_mode": False}))
+    assert body["utterances"][0]["voice"] == {"id": voice_id}
+    assert body["instant_mode"] is False and "provider" not in body
+
+
+async def test_hume_error_is_raised_with_detail():
+    provider = _hume(lambda r: httpx.Response(422, text="voice not found"))
+    with pytest.raises(RuntimeError, match="422: voice not found"):
+        _ = [c async for c in provider.stream("Hi", VoiceSettings())]
+    await provider.close()

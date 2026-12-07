@@ -30,6 +30,8 @@ class AgentPipeline:
     stt: FrameProcessor
     llm: FrameProcessor
     tts: FrameProcessor
+    user_aggregator: FrameProcessor
+    assistant_aggregator: FrameProcessor
 
 
 def build_llm(agent: VoiceAgent, *, secrets: Optional[Secrets] = None, session_id: Optional[str] = None):
@@ -76,7 +78,15 @@ def build_pipeline(
             assistant_aggregator,
         ]
     )
-    return AgentPipeline(pipeline=pipeline, context=context, stt=stt, llm=llm, tts=tts)
+    return AgentPipeline(
+        pipeline=pipeline,
+        context=context,
+        stt=stt,
+        llm=llm,
+        tts=tts,
+        user_aggregator=user_aggregator,
+        assistant_aggregator=assistant_aggregator,
+    )
 
 
 def build_worker(built: AgentPipeline, **worker_kwargs: Any) -> PipelineWorker:

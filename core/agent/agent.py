@@ -15,7 +15,7 @@ Run it with `core.runtime.run_session(agent, transport)`.
 
 from __future__ import annotations
 
-from typing import Any, Callable, Optional, Union
+from typing import Any, Callable, Optional, Union, overload
 
 from core.agent.brain import Brain, BrainFn, as_brain
 from core.agent.config import AgentConfig, ProviderChoice
@@ -57,7 +57,13 @@ class VoiceAgent:
         self._tools[tool_obj.name] = tool_obj
         return tool_obj
 
-    def tool(self, fn: Optional[Callable] = None, **kwargs: Any):
+    @overload
+    def tool(self, fn: Callable, **kwargs: Any) -> Tool: ...
+
+    @overload
+    def tool(self, fn: None = None, **kwargs: Any) -> Callable[[Callable], Tool]: ...
+
+    def tool(self, fn: Optional[Callable] = None, **kwargs: Any) -> Union[Tool, Callable[[Callable], Tool]]:
         """Decorator registering a function as a tool on this agent."""
         if fn is not None and callable(fn):
             return self.add_tool(Tool(fn, **kwargs))

@@ -66,7 +66,7 @@ class ProviderSpec:
 _REGISTRY: dict[tuple[str, str], ProviderSpec] = {}
 
 # ProviderChoice.options keys that configure the connection, not the request payload.
-_CONNECTION_OPTIONS = {"api_key", "base_url"}
+_CONNECTION_OPTIONS = {"api_key", "base_url", "sample_rate"}
 
 
 def _payload_options(choice: ProviderChoice) -> dict[str, Any]:
@@ -118,6 +118,19 @@ def available(slot: Optional[Slot] = None) -> list[ProviderSpec]:
     return [s for s in _REGISTRY.values() if slot is None or s.slot == slot]
 
 
+def check_service(slot: Slot, agent: AgentConfig, *, secrets: Optional[Secrets] = None) -> ProviderSpec:
+    """Resolve a slot's provider and its key without building anything (cheap pre-flight check)."""
+    choice: ProviderChoice = getattr(agent, slot)
+    spec = _REGISTRY.get((slot, choice.provider))
+    if spec is None:
+        names = ", ".join(sorted(s.name for s in available(slot)))
+        raise ProviderError(f"Unknown {slot} provider {choice.provider!r}. Available: {names}")
+    secrets = os.environ if secrets is None else secrets
+    if spec.env_key and not (choice.options.get("api_key") or secrets.get(spec.env_key)):
+        raise ProviderError(f"{slot} provider {choice.provider!r} needs {spec.env_key}")
+    return spec
+
+
 def build_service(
     slot: Slot,
     agent: AgentConfig,
@@ -126,15 +139,9 @@ def build_service(
     system_prompt: str = "",
 ) -> FrameProcessor:
     choice: ProviderChoice = getattr(agent, slot)
-    spec = _REGISTRY.get((slot, choice.provider))
-    if spec is None:
-        names = ", ".join(sorted(s.name for s in available(slot)))
-        raise ProviderError(f"Unknown {slot} provider {choice.provider!r}. Available: {names}")
-
+    spec = check_service(slot, agent, secrets=secrets)
     secrets = os.environ if secrets is None else secrets
     api_key = choice.options.get("api_key") or (secrets.get(spec.env_key) if spec.env_key else None)
-    if spec.env_key and not api_key:
-        raise ProviderError(f"{slot} provider {choice.provider!r} needs {spec.env_key}")
 
     ctx = BuildContext(choice=choice, agent=agent, api_key=api_key or "", system_prompt=system_prompt)
     try:
@@ -252,3 +259,16 @@ def _murf(api_key: str, choice: ProviderChoice) -> TTSProvider:
 
 
 register_bridged_tts("murf", _murf, env_key="MURF_API_KEY")
+
+
+def _hume(api_key: str, choice: ProviderChoice) -> TTSProvider:
+    from core.providers.hume import BASE_URL, SAMPLE_RATE, HumeTTSProvider
+
+    return HumeTTSProvider(
+        api_key,
+        base_url=choice.options.get("base_url", BASE_URL),
+        sample_rate=int(choice.options.get("sample_rate", SAMPLE_RATE)),
+    )
+
+
+register_bridged_tts("hume", _hume, env_key="HUME_API_KEY")

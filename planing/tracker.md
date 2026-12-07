@@ -9,34 +9,34 @@ Tracking doc for build-out across phases. Check items off as they land.
 **Goal:** A functional, self-hostable voice platform.
 
 ### Agent Management
-- [ ] `POST /agents` — create agent
-- [ ] `GET /agents/{id}` — fetch agent
-- [ ] `PATCH /agents/{id}` — update agent
-- [ ] `DELETE /agents/{id}` — delete agent
-- [ ] `GET /agents` — list agents
-- [ ] Agent config schema (prompt, voice, model, provider selection)
+- [x] `POST /agents` — create agent
+- [x] `GET /agents/{id}` — fetch agent
+- [x] `PATCH /agents/{id}` — update agent
+- [x] `DELETE /agents/{id}` — delete agent
+- [x] `GET /agents` — list agents
+- [x] Agent config schema (prompt, voice, model, provider selection) — `core/agent/config.py`, stored as JSON
 
 ### Session Manager
-- [ ] Session creation tied to Agent ID
-- [ ] WebSocket auth on session start
-- [ ] Session lifecycle (start / active / ended)
-- [ ] Runtime metadata tracking
+- [x] Session creation tied to Agent ID — `POST /sessions`, config snapshot per session
+- [ ] WebSocket auth on session start — no auth yet (Phase 2: API keys); WebRTC only so far
+- [x] Session lifecycle (start / active / ended) — plus `failed`, end reasons, `POST /sessions/{id}/end`
+- [x] Runtime metadata tracking — live state in Redis (status, host, turns)
 
 ### Conversation Engine
-- [ ] Audio ingestion over WebSocket
-- [ ] Voice Activity Detection (VAD)
-- [ ] STT integration (Deepgram default)
-- [ ] LLM integration (OpenAI default)
-- [ ] TTS integration (ElevenLabs default)
-- [ ] Streaming response back to client
-- [ ] Conversation persistence to PostgreSQL
+- [ ] Audio ingestion over WebSocket — WebRTC works (Pipecat SmallWebRTC); WebSocket transport pending
+- [x] Voice Activity Detection (VAD) — Silero + smart-turn v3 via Pipecat
+- [x] STT integration (Deepgram default) — Deepgram, ElevenLabs, OpenAI
+- [x] LLM integration (OpenAI default) — plus custom brains (function / class / HTTP)
+- [x] TTS integration (ElevenLabs default) — also Cartesia, OpenAI, Murf, Hume
+- [x] Streaming response back to client — streamed TTS with barge-in
+- [x] Conversation persistence to PostgreSQL — `messages` table from the conversation context (typed and spoken turns)
 
 ### Infra
-- [ ] PostgreSQL schema (workspaces, agents, sessions, messages)
-- [ ] Redis for ephemeral session/runtime state
+- [x] PostgreSQL schema (workspaces, agents, sessions, messages) — `create_all` for now; Alembic later
+- [x] Redis for ephemeral session/runtime state — in-memory fallback without `REDIS_URL`
 - [ ] `StorageProvider` interface + one implementation (S3 or MinIO)
-- [ ] Docker Compose for local self-host (Postgres, Redis, API)
-- [ ] Basic OpenTelemetry tracing on the conversation pipeline
+- [x] Docker Compose for local self-host (Postgres, Redis, API) — not yet run (Docker engine was off)
+- [x] Basic OpenTelemetry tracing on the conversation pipeline — Pipecat tracing via OTLP when `OTEL_EXPORTER_OTLP_ENDPOINT` is set; not yet run against a collector
 
 ---
 
@@ -119,7 +119,7 @@ Tracking doc for build-out across phases. Check items off as they land.
 
 ## Cross-Cutting (ongoing, all phases)
 
-- [ ] Provider interfaces stay abstract — no direct vendor calls in core engine
+- [x] Provider interfaces stay abstract — no direct vendor calls in core engine (registry in `core/runtime/registry.py`)
 - [ ] `<500ms` median pipeline latency (excl. model inference) maintained
 - [ ] Test coverage on each new provider implementation
 - [ ] API docs kept in sync with actual endpoints
