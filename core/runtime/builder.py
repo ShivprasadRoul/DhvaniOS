@@ -24,6 +24,7 @@ from loguru import logger
 from core.agent.agent import VoiceAgent
 from core.runtime.brain_service import BrainLLMService
 from core.runtime.client_tools import ClientToolBridge
+from core.runtime.end_call import EndCall
 from core.runtime.registry import Secrets, build_service
 from core.runtime.tools import to_pipecat_function
 
@@ -38,6 +39,7 @@ class AgentPipeline:
     user_aggregator: FrameProcessor
     assistant_aggregator: FrameProcessor
     client_tools: ClientToolBridge = field(default_factory=lambda: ClientToolBridge([]))
+    end_call: Optional[EndCall] = None
 
 
 def build_llm(agent: VoiceAgent, *, secrets: Optional[Secrets] = None, session_id: Optional[str] = None):
@@ -67,18 +69,22 @@ def build_pipeline(
 
     # Native models call our tools; a custom brain gets Python tools in BrainRequest instead.
     loops = agent.config.max_tool_loops
-    client_tools = ClientToolBridge(agent.config.tools, max_tool_loops=loops)
-    clash = client_tools.names & {t.name for t in agent.tools}
+    client_tools = ClientToolBridge(agent.config.client_tools, max_tool_loops=loops)
+    end_spec = agent.config.end_call_tool
+    end_call = EndCall(end_spec) if end_spec else None
+    clash = {t.name for t in agent.config.tools} & {t.name for t in agent.tools}
     if clash:
-        raise ValueError(f"tool names used by both a Python tool and a client tool: {', '.join(sorted(clash))}")
+        raise ValueError(f"tool names used by both a Python tool and a stored tool: {', '.join(sorted(clash))}")
     if agent.brain is not None:
-        if client_tools:
-            logger.warning("client tools are not supported with a custom brain yet; ignoring them")
-            client_tools = ClientToolBridge([])
+        if agent.config.tools:
+            logger.warning("stored tools (client, end_call) are not supported with a custom brain yet; ignoring them")
+        client_tools, end_call = ClientToolBridge([]), None
         functions = []
     else:
         functions = [to_pipecat_function(t, max_tool_loops=loops) for t in agent.tools]
         functions += client_tools.function_schemas()
+        if end_call:
+            functions.append(end_call.function_schema())
     context = LLMContext(tools=ToolsSchema(standard_tools=functions)) if functions else LLMContext()
 
     user_aggregator, assistant_aggregator = LLMContextAggregatorPair(
@@ -106,6 +112,7 @@ def build_pipeline(
         user_aggregator=user_aggregator,
         assistant_aggregator=assistant_aggregator,
         client_tools=client_tools,
+        end_call=end_call,
     )
 
 

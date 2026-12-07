@@ -7,7 +7,8 @@ Flow (same as Pipecat's own client expects):
     PATCH /sessions/{id}/api/offer         -> trickled ICE candidates
     client connects                         -> status "active", greeting spoken
     each finished turn                      -> a row in `messages`
-    client leaves / POST .../end / error    -> status "ended" or "failed"
+    client leaves / agent hangs up /
+    POST .../end / error                    -> status "ended" or "failed"
 
 One process runs each session (Pipecat runs one pipeline per call);
 `max_sessions` caps how many a process takes. Live state is mirrored to the
@@ -224,6 +225,8 @@ class SessionManager:
             )
             if live.control.stop_requested:
                 reason = "ended_by_api"
+            elif live.control.ended_by_agent:
+                reason = "ended_by_agent"
         except asyncio.CancelledError:
             reason = "server_shutdown"
             raise

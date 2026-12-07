@@ -95,6 +95,7 @@ Tracking doc for build-out across phases. Check items off as they land.
 - [ ] Custom Python tool support
 - [ ] HTTP tool support
 - [x] Client tools (run by the caller's app over RTVI; stored on the agent; test page at `/agents/{id}/tools-client`); see [client_tools.md](client_tools.md)
+- [x] End-call tool (`{"type": "end_call"}`: goodbye spoken, then hang up; `end_reason: ended_by_agent`)
 - [ ] Tool call logging / analytics
 
 > Tool System spec (common `ToolDefinition` interface, per-type modules, executor lifecycle, execution policies) is defined in [Engineering Modules](engineering_modules.md); the full tool-type map plus P0/P1/P2 priorities are in [Feature Modules](feature_modules.md); granular capability research is in [Platform Research](platform_research.md).

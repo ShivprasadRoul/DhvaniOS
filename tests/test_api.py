@@ -32,6 +32,9 @@ async def fake_runner(agent, transport: FakeCall, *, hooks: SessionHooks, contro
     for role, text in transport.turns:
         await hooks.on_message(role, text, {"interrupted": role == "assistant" and "interrupt" in text})
     transport.connected.set()
+    if getattr(transport, "agent_hangs_up", False):
+        control.ended_by_agent = True
+        return
     while not (transport.hang_up.is_set() or control.stop_requested):
         await asyncio.sleep(0.01)
 
@@ -293,3 +296,18 @@ async def test_tools_client_page(api):
     r = await api.get(f"/agents/{agent['id']}/tools-client")
     assert r.status_code == 200 and "registerFunctionCallHandler" in r.text
     assert (await api.get("/agents/nope/tools-client")).status_code == 404
+
+
+async def test_agent_can_hang_up(api):
+    agent = await new_agent(api, tools=[{"type": "end_call"}, TOOL])
+    assert [t["type"] for t in agent["tools"]] == ["end_call", "client"]
+    assert agent["tools"][0]["name"] == "end_call" and "goodbye" in agent["tools"][0]["description"]
+
+    call = FakeCall()
+    call.agent_hangs_up = True  # type: ignore[attr-defined]
+    session_id = await start_call(api, agent["id"], call)
+    body = await wait_status(api, session_id, "ended")
+    assert body["end_reason"] == "ended_by_agent"
+
+    r = await api.patch(f"/agents/{agent['id']}", json={"tools": [{"type": "end_call"}, {"type": "end_call"}]})
+    assert r.status_code == 422

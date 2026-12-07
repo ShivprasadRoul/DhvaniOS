@@ -7,7 +7,7 @@ names resolved by `core.runtime.registry`, so a config never imports a vendor.
 from __future__ import annotations
 
 import re
-from typing import Any, Literal, Optional
+from typing import Annotated, Any, Literal, Optional, Union
 
 from pydantic import BaseModel, Field, field_validator, model_validator
 
@@ -61,8 +61,33 @@ class ClientToolSpec(BaseModel):
         return {"type": "object", "properties": {}, **v}
 
 
-ToolSpec = ClientToolSpec
-"""Stored tool definitions. Webhook tools will join this as a union on `type`."""
+END_CALL_DESCRIPTION = (
+    "End the call. Use it once the conversation is over: the user said goodbye, asked to hang up, "
+    "or everything is done. Put your closing words in `goodbye`; they are spoken before hanging up."
+)
+
+
+class EndCallToolSpec(BaseModel):
+    """Lets the agent hang up: it speaks `goodbye`, then the call ends.
+
+    `description` tells the model when to use it; override it for your use case
+    (e.g. "after the last interview question has been answered").
+    """
+
+    type: Literal["end_call"] = "end_call"
+    name: str = "end_call"
+    description: str = END_CALL_DESCRIPTION
+
+    @field_validator("name")
+    @classmethod
+    def _name(cls, v: str) -> str:
+        if not TOOL_NAME.match(v):
+            raise ValueError("tool name must be 1-64 letters, digits, '_' or '-'")
+        return v
+
+
+ToolSpec = Annotated[Union[ClientToolSpec, EndCallToolSpec], Field(discriminator="type")]
+"""Stored tool definitions, told apart by `type`. Webhook tools will join this union."""
 
 
 class AgentConfig(BaseModel):
@@ -85,7 +110,7 @@ class AgentConfig(BaseModel):
     tts: ProviderChoice = Field(default_factory=lambda: ProviderChoice(provider="cartesia"))
 
     tools: list[ToolSpec] = Field(default_factory=list)
-    """Stored tools (client tools for now). Python tools are added on `VoiceAgent` instead."""
+    """Stored tools: client tools and the end-call tool. Python tools are added on `VoiceAgent` instead."""
 
     @model_validator(mode="after")
     def _unique_tool_names(self) -> "AgentConfig":
@@ -93,4 +118,14 @@ class AgentConfig(BaseModel):
         dupes = sorted({n for n in names if names.count(n) > 1})
         if dupes:
             raise ValueError(f"duplicate tool names: {', '.join(dupes)}")
+        if sum(isinstance(t, EndCallToolSpec) for t in self.tools) > 1:
+            raise ValueError("only one end_call tool is allowed")
         return self
+
+    @property
+    def client_tools(self) -> list[ClientToolSpec]:
+        return [t for t in self.tools if isinstance(t, ClientToolSpec)]
+
+    @property
+    def end_call_tool(self) -> Optional[EndCallToolSpec]:
+        return next((t for t in self.tools if isinstance(t, EndCallToolSpec)), None)

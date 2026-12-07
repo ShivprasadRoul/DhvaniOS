@@ -10,7 +10,7 @@ registry so vendors are chosen by name.
 ```
 core/
   agent/       Pipecat-free: what an agent is
-    config.py    AgentConfig + ProviderChoice + ClientToolSpec (serializable; what the API stores)
+    config.py    AgentConfig + ProviderChoice + stored tool specs (serializable; what the API stores)
     tool.py      @tool decorator + JSON schema from type hints
     brain.py     Brain / FunctionBrain / HTTPBrain: your own agent in the LLM slot
     agent.py     VoiceAgent = config + tools + optional brain
@@ -24,6 +24,7 @@ core/
     brain_service.py  runs a Brain in the LLM slot
     tools.py     Tool -> Pipecat function schema, per-turn tool-loop cap
     client_tools.py  client tools: the model calls them, the caller's app runs them
+    end_call.py  end-call tool: the agent says goodbye and hangs up
     builder.py   build_pipeline(agent, transport)
     session.py   run_session(agent, transport): greet, run, clean up
   agent_orchestration/adapter/
@@ -169,6 +170,20 @@ client.registerFunctionCallHandler("show_product", async ({ arguments: args }) =
 - No answer within `timeout_secs` gives the model an error telling it not to
   retry. A late answer is dropped. Interruptions and hang-ups cancel waiting calls.
 - Names must be unique, including against the agent's Python tools.
+- Not supported with a custom brain yet (ignored, with a warning).
+
+## Ending the call
+
+Add `{"type": "end_call"}` to `AgentConfig.tools` and the agent can hang up.
+The model calls `end_call(goodbye="...")`. The goodbye is spoken, then the
+pipeline ends once that audio has played (Pipecat's `EndWorkerFrame`), and the
+model isn't run again. The session ends with `end_reason: "ended_by_agent"`.
+
+- Set `description` to say when to hang up, e.g. "after the last question is
+  answered". The default covers goodbyes and requests to hang up.
+- `name` defaults to `end_call`. Only one end-call tool is allowed per agent.
+- Without it, the agent can't end a call. The caller, `POST /sessions/{id}/end`
+  or the idle timeout still can.
 - Not supported with a custom brain yet (ignored, with a warning).
 
 ## Custom agents in the LLM slot ("brains")

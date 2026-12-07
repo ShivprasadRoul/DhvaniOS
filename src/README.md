@@ -72,6 +72,9 @@ Client tools (run by the caller's app, see `core/README.md`) go in the agent bod
            "timeout_secs": 10}]
 ```
 
+Add `{"type": "end_call"}` to `tools` to let the agent hang up. It says a goodbye,
+then ends the call, and the session ends with `ended_by_agent`.
+
 A custom agent behind HTTP plugs into the LLM slot with
 `"llm": {"provider": "http", "options": {"url": "https://..."}}` (see `core/README.md`).
 
@@ -88,7 +91,7 @@ GET   /sessions?agent_id=&status=         -> list
 ```
 
 Status: `created` → `active` (client connected, greeting spoken) → `ended` (`end_reason`:
-`completed`, `ended_by_api`, `server_shutdown`) or `failed` (`error` holds the cause).
+`completed`, `ended_by_agent`, `ended_by_api`, `server_shutdown`) or `failed` (`error` holds the cause).
 
 The signalling contract is Pipecat's, so any Pipecat client SDK (JS, React, iOS, Android)
 connects with `startBotParams` pointed at our endpoints, or with the offer URL directly.

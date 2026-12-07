@@ -105,6 +105,8 @@ async function loadAgent() {
   const agent = await r.json();
   $("agent-name").textContent = agent.name;
   tools = (agent.tools || []).filter((t) => t.type === "client");
+  const endCall = (agent.tools || []).find((t) => t.type === "end_call");
+  if (endCall) $("agent-name").textContent += ` · can hang up (${endCall.name})`;
   if (!tools.length) {
     $("tools").innerHTML = `<span class="muted">This agent has no client tools. Add some with PATCH /agents/${esc(agentId)} {"tools": [...]}</span>`;
     return;
@@ -197,7 +199,7 @@ async function connect() {
     enableCam: false,
     callbacks: {
       onConnected: () => setStatus("connected"),
-      onDisconnected: () => { setStatus("disconnected"); resetButtons(); },
+      onDisconnected: () => { setStatus("disconnected"); resetButtons(); showEndReason(body.session_id); },
       onBotReady: () => { setStatus("ready"); $("text").disabled = false; $("send").disabled = false; },
       onUserTranscript: (d) => d.final && log("you", d.text),
       // bot-output repeats a sentence as speech progresses: show each once per reply.
@@ -221,6 +223,18 @@ async function connect() {
   } catch (e) {
     setStatus(`connect failed: ${e?.message ?? e}`);
     resetButtons();
+  }
+}
+
+async function showEndReason(sessionId) {
+  for (let i = 0; i < 10; i++) {  // the server records the end a moment after the line drops
+    const s = await (await fetch(`/sessions/${sessionId}`)).json();
+    if (s.status !== "active" && s.status !== "created") {
+      setStatus(`${s.status} (${s.end_reason})`);
+      log("call", `${s.status}: ${s.end_reason}`);
+      return;
+    }
+    await new Promise((r) => setTimeout(r, 500));
   }
 }
 

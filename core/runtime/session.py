@@ -37,6 +37,8 @@ class SessionControl:
     def __init__(self) -> None:
         self._runner: Optional[WorkerRunner] = None
         self.stop_requested = False
+        self.ended_by_agent = False
+        """Set when the session ends because the agent used its end-call tool."""
 
     def _attach(self, runner: WorkerRunner) -> None:
         self._runner = runner
@@ -122,6 +124,8 @@ async def run_session(
 
     try:
         await runner.run()
+        if control is not None and built.end_call is not None and built.end_call.requested:
+            control.ended_by_agent = True
     finally:
         built.client_tools.cancel_all()
         await _emit_new()  # a last user turn the agent never answered
