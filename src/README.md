@@ -61,8 +61,16 @@ curl -X POST localhost:8000/agents -H 'content-type: application/json' -d '{
 | `POST /agents` | create (unknown provider names → 422) |
 | `GET /agents?workspace_id=&limit=&offset=` | list |
 | `GET /agents/{id}` | fetch |
-| `PATCH /agents/{id}` | partial update; a provider choice (`stt`/`llm`/`tts`) is replaced whole |
+| `PATCH /agents/{id}` | partial update; a provider choice (`stt`/`llm`/`tts`) or `tools` is replaced whole |
 | `DELETE /agents/{id}` | delete; past sessions and transcripts are kept |
+
+Client tools (run by the caller's app, see `core/README.md`) go in the agent body:
+
+```json
+"tools": [{"type": "client", "name": "show_product", "description": "Show a product card.",
+           "parameters": {"type": "object", "properties": {"sku": {"type": "string"}}, "required": ["sku"]},
+           "timeout_secs": 10}]
+```
 
 A custom agent behind HTTP plugs into the LLM slot with
 `"llm": {"provider": "http", "options": {"url": "https://..."}}` (see `core/README.md`).
@@ -91,6 +99,14 @@ Open `/agents/{agent_id}/client` and click Connect: it serves Pipecat's prebuilt
 whose `POST /start` creates a session for that agent (agent taken from the request body
 `{"body": {"agent_id": ...}}` or a cookie set by that link).
 
+### Client tools test page
+
+Open `/agents/{agent_id}/tools-client`. It connects to the agent, runs each of its
+client tools in the page, and shows every call with its arguments. Each tool can
+reply automatically, reply by hand, or not reply, to test the timeout. Typing
+works without a microphone. Pipecat's prebuilt UI can't run client tools. The
+page loads Pipecat's JS client from esm.sh, so it needs internet access.
+
 ### Health
 
 `GET /health` → database and live-state checks plus the number of live sessions here.
@@ -103,7 +119,8 @@ settings.py          environment settings
 db.py                async engine; SQLite enforces foreign keys too
 models/tables.py     workspaces, agents, sessions, messages
 schema/              request/response models
-routers/             agents, sessions (incl. WebRTC signalling), client (/start)
+routers/             agents, sessions (incl. WebRTC signalling), client (/start, test pages)
+static/              client tools test page
 services/sessions.py SessionManager: create, signalling, run, transcript, end
 services/state.py    live state: Redis or in-memory
 telemetry.py         optional OpenTelemetry

@@ -5,6 +5,7 @@ from __future__ import annotations
 from typing import Annotated, Optional
 
 from fastapi import APIRouter, Depends, HTTPException, Query, Response, status
+from pydantic import ValidationError
 from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -92,7 +93,10 @@ async def get_agent(agent_id: str, db: Db):
 async def update_agent(agent_id: str, body: AgentUpdate, db: Db):
     agent = await load_agent(db, agent_id)
     changes = body.model_dump(mode="json", exclude_unset=True)
-    config = AgentConfig(**{**agent.config, **changes})
+    try:
+        config = AgentConfig(**{**agent.config, **changes})
+    except ValidationError as e:
+        raise HTTPException(status.HTTP_422_UNPROCESSABLE_ENTITY, detail=e.errors(include_url=False, include_context=False)) from e
     _validate_providers(config)
     agent.config = config.model_dump(mode="json")
     agent.name = config.name

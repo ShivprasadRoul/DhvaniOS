@@ -1,4 +1,9 @@
-"""Browser test client: Pipecat's prebuilt UI against a stored agent.
+"""Browser test clients for stored agents.
+
+/agents/{agent_id}/tools-client is our own page for client tools: it runs the
+agent's client tools in the browser (Pipecat's prebuilt UI can't register them).
+
+The rest is Pipecat's prebuilt UI against a stored agent.
 
 Open /agents/{agent_id}/client and click Connect. The prebuilt UI always calls
 POST /start and then /sessions/{id}/api/offer; /start picks the agent from the
@@ -8,10 +13,11 @@ request body ("body": {"agent_id": ...}) or from the cookie that
 
 from __future__ import annotations
 
+from pathlib import Path
 from typing import Annotated, Any
 
 from fastapi import APIRouter, Body, Depends, HTTPException, Request
-from fastapi.responses import RedirectResponse
+from fastapi.responses import FileResponse, RedirectResponse
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from src.deps import get_db, get_manager
@@ -20,6 +26,13 @@ from src.services.sessions import SessionError, SessionManager
 
 router = APIRouter(tags=["client"])
 COOKIE = "dhvani_agent_id"
+TOOLS_PAGE = Path(__file__).resolve().parents[1] / "static" / "tools_client.html"
+
+
+@router.get("/agents/{agent_id}/tools-client", include_in_schema=False)
+async def open_tools_client(agent_id: str, db: Annotated[AsyncSession, Depends(get_db)]):
+    await load_agent(db, agent_id)
+    return FileResponse(TOOLS_PAGE, media_type="text/html")
 
 
 @router.get("/agents/{agent_id}/client", include_in_schema=False)

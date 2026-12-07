@@ -2,12 +2,13 @@
 
 from core.agent.agent import VoiceAgent
 from core.agent.brain import Brain, BrainRequest, FunctionBrain, HTTPBrain, Message
-from core.agent.config import AgentConfig, ProviderChoice
+from core.agent.config import AgentConfig, ClientToolSpec, ProviderChoice, ToolSpec
 from core.agent.tool import Tool, ToolDefinition, tool
 
 __all__ = [
     "AgentConfig",
     "Brain",
+    "ClientToolSpec",
     "BrainRequest",
     "FunctionBrain",
     "HTTPBrain",
@@ -15,6 +16,7 @@ __all__ = [
     "ProviderChoice",
     "Tool",
     "ToolDefinition",
+    "ToolSpec",
     "VoiceAgent",
     "tool",
 ]

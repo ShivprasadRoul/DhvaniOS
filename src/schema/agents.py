@@ -7,7 +7,7 @@ from typing import Any, Optional
 
 from pydantic import BaseModel, Field
 
-from core.agent.config import AgentConfig, ProviderChoice
+from core.agent.config import AgentConfig, ProviderChoice, ToolSpec
 
 
 class AgentCreate(AgentConfig):
@@ -16,7 +16,7 @@ class AgentCreate(AgentConfig):
 
 
 class AgentUpdate(BaseModel):
-    """Partial update: only the fields sent change. A provider choice is replaced whole."""
+    """Partial update: only the fields sent change. A provider choice or the tools list is replaced whole."""
 
     name: Optional[str] = None
     prompt: Optional[str] = None
@@ -29,6 +29,8 @@ class AgentUpdate(BaseModel):
     stt: Optional[ProviderChoice] = None
     llm: Optional[ProviderChoice] = None
     tts: Optional[ProviderChoice] = None
+    tools: Optional[list[ToolSpec]] = None
+    """Replaces the whole list."""
 
 
 class AgentRead(AgentConfig):

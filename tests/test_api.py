@@ -263,3 +263,33 @@ async def test_redis_state_store():
 def test_postgres_url_uses_async_driver(monkeypatch):
     monkeypatch.setenv("DATABASE_URL", "postgresql://u:p@db:5432/x")
     assert Settings().database_url == "postgresql+asyncpg://u:p@db:5432/x"
+
+
+# -- client tools -------------------------------------------------------------------
+
+TOOL = {
+    "type": "client",
+    "name": "show_product",
+    "description": "Show a product card.",
+    "parameters": {"type": "object", "properties": {"sku": {"type": "string"}}, "required": ["sku"]},
+}
+
+
+async def test_agent_client_tools_round_trip(api):
+    agent = await new_agent(api, tools=[TOOL])
+    assert agent["tools"] == [{**TOOL, "timeout_secs": 10.0}]
+
+    r = await api.patch(f"/agents/{agent['id']}", json={"tools": [{**TOOL, "name": "open_checkout"}]})
+    assert r.status_code == 200 and [t["name"] for t in r.json()["tools"]] == ["open_checkout"]
+    assert (await api.patch(f"/agents/{agent['id']}", json={"greeting": "Yo"})).json()["tools"][0]["name"] == "open_checkout"
+
+    assert (await api.patch(f"/agents/{agent['id']}", json={"tools": [TOOL, TOOL]})).status_code == 422
+    assert (await api.post("/agents", json={**AGENT, "tools": [{**TOOL, "name": "bad name"}]})).status_code == 422
+    assert (await new_agent(api))["tools"] == []
+
+
+async def test_tools_client_page(api):
+    agent = await new_agent(api, tools=[TOOL])
+    r = await api.get(f"/agents/{agent['id']}/tools-client")
+    assert r.status_code == 200 and "registerFunctionCallHandler" in r.text
+    assert (await api.get("/agents/nope/tools-client")).status_code == 404

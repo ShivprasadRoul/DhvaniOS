@@ -94,6 +94,7 @@ async def run_session(
     @transport.event_handler("on_client_disconnected")
     async def _on_disconnected(_transport, _client):
         logger.info(f"[{session_id}] client disconnected")
+        built.client_tools.cancel_all()
         await runner.cancel()
 
     # Transcript = the conversation context, read forward from a cursor. This catches every
@@ -122,4 +123,5 @@ async def run_session(
     try:
         await runner.run()
     finally:
+        built.client_tools.cancel_all()
         await _emit_new()  # a last user turn the agent never answered

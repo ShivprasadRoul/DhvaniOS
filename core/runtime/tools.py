@@ -28,6 +28,16 @@ def tool_rounds_this_turn(messages: Iterable[Any], current_call_id: str | None =
     return rounds
 
 
+def as_result(value: Any) -> Any:
+    """Pipecat JSON-encodes tool results itself: hand it data, not a JSON string."""
+    if isinstance(value, str):
+        try:
+            return json.loads(value)
+        except ValueError:
+            return value
+    return value
+
+
 def to_pipecat_function(tool: Tool, *, max_tool_loops: int = 5) -> FunctionSchema:
     schema = tool.definition.input_schema
 
@@ -36,14 +46,14 @@ def to_pipecat_function(tool: Tool, *, max_tool_loops: int = 5) -> FunctionSchem
         if tool_rounds_this_turn(messages, getattr(params, "tool_call_id", None)) >= max_tool_loops:
             logger.warning(f"tool loop limit ({max_tool_loops}) reached; refusing {tool.name}")
             await params.result_callback(
-                json.dumps({"error": "Tool limit reached for this turn. Answer the user without calling tools."})
+                {"error": "Tool limit reached for this turn. Answer the user without calling tools."}
             )
             return
         try:
-            result = await tool.execute(dict(params.arguments or {}))
+            result = as_result(await tool.execute(dict(params.arguments or {})))
         except Exception as e:
             logger.exception(f"tool {tool.name} failed")
-            result = json.dumps({"error": f"{tool.name} failed: {e}"})
+            result = {"error": f"{tool.name} failed: {e}"}
         await params.result_callback(result)
 
     return FunctionSchema(

@@ -2,25 +2,30 @@
 
 from __future__ import annotations
 
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from typing import Any, Optional
 
 from pipecat.audio.vad.silero import SileroVADAnalyzer
 from pipecat.audio.vad.vad_analyzer import VADAnalyzer
 from pipecat.pipeline.pipeline import Pipeline
 from pipecat.pipeline.worker import PipelineParams, PipelineWorker
+from pipecat.adapters.llm.schemas.tools_schema import ToolsSchema
 from pipecat.processors.aggregators.llm_context import LLMContext
 from pipecat.processors.aggregators.llm_response_universal import (
     LLMContextAggregatorPair,
     LLMUserAggregatorParams,
 )
 from pipecat.processors.frame_processor import FrameProcessor
+from pipecat.processors.frameworks.rtvi import RTVIObserverParams
 from pipecat.transports.base_transport import BaseTransport
+
+from loguru import logger
 
 from core.agent.agent import VoiceAgent
 from core.runtime.brain_service import BrainLLMService
+from core.runtime.client_tools import ClientToolBridge
 from core.runtime.registry import Secrets, build_service
-from core.runtime.tools import to_tools_schema
+from core.runtime.tools import to_pipecat_function
 
 
 @dataclass
@@ -32,6 +37,7 @@ class AgentPipeline:
     tts: FrameProcessor
     user_aggregator: FrameProcessor
     assistant_aggregator: FrameProcessor
+    client_tools: ClientToolBridge = field(default_factory=lambda: ClientToolBridge([]))
 
 
 def build_llm(agent: VoiceAgent, *, secrets: Optional[Secrets] = None, session_id: Optional[str] = None):
@@ -59,9 +65,21 @@ def build_pipeline(
     llm = build_llm(agent, secrets=secrets, session_id=session_id)
     tts = build_service("tts", agent.config, secrets=secrets)
 
-    # Native models call our tools; a custom brain gets them in BrainRequest instead.
-    tools = None if agent.brain is not None else to_tools_schema(agent.tools, max_tool_loops=agent.config.max_tool_loops)
-    context = LLMContext(tools=tools) if tools else LLMContext()
+    # Native models call our tools; a custom brain gets Python tools in BrainRequest instead.
+    loops = agent.config.max_tool_loops
+    client_tools = ClientToolBridge(agent.config.tools, max_tool_loops=loops)
+    clash = client_tools.names & {t.name for t in agent.tools}
+    if clash:
+        raise ValueError(f"tool names used by both a Python tool and a client tool: {', '.join(sorted(clash))}")
+    if agent.brain is not None:
+        if client_tools:
+            logger.warning("client tools are not supported with a custom brain yet; ignoring them")
+            client_tools = ClientToolBridge([])
+        functions = []
+    else:
+        functions = [to_pipecat_function(t, max_tool_loops=loops) for t in agent.tools]
+        functions += client_tools.function_schemas()
+    context = LLMContext(tools=ToolsSchema(standard_tools=functions)) if functions else LLMContext()
 
     user_aggregator, assistant_aggregator = LLMContextAggregatorPair(
         context,
@@ -70,6 +88,7 @@ def build_pipeline(
     pipeline = Pipeline(
         [
             transport.input(),
+            *([client_tools.catcher()] if client_tools else []),
             stt,
             user_aggregator,
             llm,
@@ -86,9 +105,15 @@ def build_pipeline(
         tts=tts,
         user_aggregator=user_aggregator,
         assistant_aggregator=assistant_aggregator,
+        client_tools=client_tools,
     )
 
 
 def build_worker(built: AgentPipeline, **worker_kwargs: Any) -> PipelineWorker:
     params = worker_kwargs.pop("params", None) or PipelineParams(enable_metrics=True, enable_usage_metrics=True)
+    if built.client_tools and "rtvi_observer_params" not in worker_kwargs:
+        # The app needs a client tool's name and arguments; Python tools stay id-only.
+        worker_kwargs["rtvi_observer_params"] = RTVIObserverParams(
+            function_call_report_level=built.client_tools.report_levels()
+        )
     return PipelineWorker(built.pipeline, params=params, **worker_kwargs)

@@ -10,7 +10,7 @@ registry so vendors are chosen by name.
 ```
 core/
   agent/       Pipecat-free: what an agent is
-    config.py    AgentConfig + ProviderChoice (serializable; what the API stores)
+    config.py    AgentConfig + ProviderChoice + ClientToolSpec (serializable; what the API stores)
     tool.py      @tool decorator + JSON schema from type hints
     brain.py     Brain / FunctionBrain / HTTPBrain: your own agent in the LLM slot
     agent.py     VoiceAgent = config + tools + optional brain
@@ -23,6 +23,7 @@ core/
     bridge.py    wraps our TTSProvider/STTProvider as Pipecat services
     brain_service.py  runs a Brain in the LLM slot
     tools.py     Tool -> Pipecat function schema, per-turn tool-loop cap
+    client_tools.py  client tools: the model calls them, the caller's app runs them
     builder.py   build_pipeline(agent, transport)
     session.py   run_session(agent, transport): greet, run, clean up
   agent_orchestration/adapter/
@@ -135,6 +136,40 @@ and `register_bridged_stt`. Test the provider against `httpx.MockTransport`
 Bridged providers get streaming, interruption and transcripts, but not
 native-only extras such as word timestamps. Prefer a native entry whenever
 Pipecat has the vendor.
+
+## Client tools
+
+A client tool is one the model calls but the caller's app runs ("show this
+product", "open checkout"). It is data in `AgentConfig.tools`, so the API stores it:
+
+```python
+AgentConfig(tools=[ClientToolSpec(
+    name="show_product",
+    description="Show a product card on the user's screen.",
+    parameters={"type": "object", "properties": {"sku": {"type": "string"}}, "required": ["sku"]},
+    timeout_secs=10,
+)])
+```
+
+The wire protocol is Pipecat's RTVI, over the WebRTC data channel, so any
+Pipecat client handles it with one call:
+
+```js
+client.registerFunctionCallHandler("show_product", async ({ arguments: args }) => {
+  showCard(args.sku);
+  return { shown: true };          // returning nothing sends no reply
+});
+```
+
+- The app gets `llm-function-call-in-progress` with the tool's name and
+  arguments. Python tools stay id-only, so their arguments never reach the client.
+- The app's `llm-function-call-result` goes through `ClientToolResultCatcher` to
+  the waiting handler, then back to the model through the normal result path.
+  That path keeps the per-turn tool-loop cap.
+- No answer within `timeout_secs` gives the model an error telling it not to
+  retry. A late answer is dropped. Interruptions and hang-ups cancel waiting calls.
+- Names must be unique, including against the agent's Python tools.
+- Not supported with a custom brain yet (ignored, with a warning).
 
 ## Custom agents in the LLM slot ("brains")
 

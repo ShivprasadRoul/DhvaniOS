@@ -1,4 +1,3 @@
-import json
 from types import SimpleNamespace
 
 from core.agent import tool
@@ -51,7 +50,7 @@ def test_rounds_reset_on_each_user_turn_and_skip_current_call():
 async def test_handler_runs_tool():
     coro, out = _call(to_pipecat_function(weather), {"city": "Pune"}, [{"role": "user", "content": "q"}])
     await coro
-    assert json.loads(out["result"]) == {"city": "Pune", "temp": 28}
+    assert out["result"] == {"city": "Pune", "temp": 28}
 
 
 async def test_handler_enforces_loop_limit():
@@ -60,7 +59,7 @@ async def test_handler_enforces_loop_limit():
     ]
     coro, out = _call(to_pipecat_function(weather, max_tool_loops=2), {"city": "Pune"}, history)
     await coro
-    assert "Tool limit reached" in out["result"]
+    assert "Tool limit reached" in out["result"]["error"]
 
 
 async def test_handler_reports_tool_errors():
@@ -70,4 +69,4 @@ async def test_handler_reports_tool_errors():
 
     coro, out = _call(to_pipecat_function(broken), {"x": "1"}, [])
     await coro
-    assert "broken failed: nope" in out["result"]
+    assert "broken failed: nope" in out["result"]["error"]
