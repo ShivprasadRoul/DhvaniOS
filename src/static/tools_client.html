@@ -219,7 +219,9 @@ async function connect() {
   $("disconnect").disabled = false;
   setStatus("connecting…");
   try {
-    await client.connect({ webrtcRequestParams: { endpoint: body.offer_url } });
+    // The session token from POST /sessions; the client sends it on the offer and every ICE request.
+    const headers = new Headers({ Authorization: `Bearer ${body.session_token}` });
+    await client.connect({ webrtcRequestParams: { endpoint: body.offer_url, headers } });
   } catch (e) {
     setStatus(`connect failed: ${e?.message ?? e}`);
     resetButtons();

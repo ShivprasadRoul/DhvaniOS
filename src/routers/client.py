@@ -8,7 +8,8 @@ The rest is Pipecat's prebuilt UI against a stored agent.
 Open /agents/{agent_id}/client and click Connect. The prebuilt UI always calls
 POST /start and then /sessions/{id}/api/offer; /start picks the agent from the
 request body ("body": {"agent_id": ...}) or from the cookie that
-/agents/{id}/client sets.
+/agents/{id}/client sets. It can't send a session token header, so /start puts
+the token in an HttpOnly cookie scoped to that session's URLs.
 """
 
 from __future__ import annotations
@@ -16,12 +17,13 @@ from __future__ import annotations
 from pathlib import Path
 from typing import Annotated, Any
 
-from fastapi import APIRouter, Body, Depends, HTTPException, Request
+from fastapi import APIRouter, Body, Depends, HTTPException, Request, Response
 from fastapi.responses import FileResponse, RedirectResponse
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from src.deps import get_db, get_manager
 from src.routers.agents import load_agent
+from src.routers.sessions import TOKEN_COOKIE
 from src.services.sessions import SessionError, SessionManager
 
 router = APIRouter(tags=["client"])
@@ -48,6 +50,7 @@ async def start(
     request: Request,
     db: Annotated[AsyncSession, Depends(get_db)],
     manager: Annotated[SessionManager, Depends(get_manager)],
+    response: Response,
     body: Annotated[dict[str, Any], Body()] = {},  # noqa: B006 (FastAPI copies defaults)
 ):
     """Pipecat client "start bot" contract: returns {sessionId, iceConfig}."""
@@ -61,6 +64,10 @@ async def start(
         row = await manager.create(db, agent, {"source": "start"})
     except SessionError as e:
         raise HTTPException(e.status_code, e.detail) from e
+    token, _ = manager.tokens.issue(row.id)
+    response.set_cookie(
+        TOKEN_COOKIE, token, path=f"/sessions/{row.id}", httponly=True, samesite="strict"
+    )
     result: dict[str, Any] = {"sessionId": row.id}
     ice = manager.ice_servers(default_stun=bool(body.get("enableDefaultIceServers")))
     if ice:

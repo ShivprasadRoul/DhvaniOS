@@ -10,9 +10,20 @@ Flow (same as Pipecat's own client expects):
     client leaves / agent hangs up /
     POST .../end / error                    -> status "ended" or "failed"
 
-One process runs each session (Pipecat runs one pipeline per call);
-`max_sessions` caps how many a process takes. Live state is mirrored to the
-state store (Redis) so any process can report on any session.
+One process (a *worker*) runs each session (Pipecat runs one pipeline per
+call); `max_sessions` caps how many a worker takes.
+
+Several workers share one state store (Redis):
+
+- each heartbeats its capacity and load into the worker registry;
+- POST /sessions gives the session to the worker with the most free slots and
+  reserves a slot there until the client connects;
+- the offer, ICE and end requests may land on any worker (behind a load
+  balancer); a worker that doesn't own the session forwards them to the owner
+  at its WORKER_URL. Only signalling is forwarded: audio flows straight
+  between the client and the owner over WebRTC;
+- a draining worker takes no new sessions and lets its calls finish;
+- sessions of a worker that stopped heartbeating are marked failed (worker_lost).
 """
 
 from __future__ import annotations
@@ -23,6 +34,7 @@ import socket
 from dataclasses import dataclass, field
 from typing import Any, Awaitable, Callable, Mapping, Optional
 
+import httpx
 from loguru import logger
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -31,10 +43,14 @@ from core.runtime import ProviderError, SessionControl, SessionHooks, check_serv
 from src.db import SessionFactory
 from src.models.tables import Agent, Message, Session, utcnow
 from src.services.state import LiveStateStore
+from src.services.tokens import SessionTokens
 from src.settings import Settings
 
 HOST = f"{socket.gethostname()}:{os.getpid()}"
 TERMINAL = ("ended", "failed")
+LIVE = ("connecting", "active")
+FORWARDED = "x-dhvani-forwarded"
+"""Header on requests one worker forwards to another (they are never forwarded again)."""
 
 
 class SessionError(Exception):
@@ -42,6 +58,24 @@ class SessionError(Exception):
         super().__init__(detail)
         self.status_code = status_code
         self.detail = detail
+
+
+@dataclass
+class WorkerInfo:
+    id: str
+    url: str
+    capacity: int
+    active: int
+    reserved: int
+    draining: bool
+
+    @property
+    def in_use(self) -> int:
+        return self.active + self.reserved
+
+    @property
+    def free(self) -> int:
+        return 0 if self.draining else max(0, self.capacity - self.in_use)
 
 
 @dataclass
@@ -75,6 +109,7 @@ class SessionManager:
         secrets: Optional[Mapping[str, str]] = None,
         runner: Runner = run_session,
         enable_tracing: bool = False,
+        http: Optional[httpx.AsyncClient] = None,
     ):
         self.db = db
         self.state = state
@@ -85,6 +120,12 @@ class SessionManager:
         self._live: dict[str, LiveSession] = {}
         self._pc_sessions: dict[str, str] = {}
         self._webrtc: Any = None
+        self.worker_id = settings.worker_id or HOST
+        self.tokens = SessionTokens(settings.session_token_secret or None, ttl_secs=settings.session_token_ttl_secs)
+        self.draining = False
+        self._http = http
+        self._own_http = http is None
+        self._registry_task: Optional["asyncio.Task[None]"] = None
 
     # -- info ------------------------------------------------------------------
 
@@ -99,17 +140,152 @@ class SessionManager:
         urls = self.settings.ice_servers or (["stun:stun.l.google.com:19302"] if default_stun else [])
         return [{"urls": [u]} for u in urls]
 
+    # -- worker registry -----------------------------------------------------------
+
+    async def heartbeat(self) -> None:
+        fields = {
+            "url": self.settings.worker_url,
+            "capacity": self.settings.max_sessions,
+            "active": len(self._live),
+            "draining": int(self.draining),
+        }
+        await self.state.put_worker(self.worker_id, fields, ttl_secs=self.settings.heartbeat_secs * 3)
+
+    async def workers(self) -> list[WorkerInfo]:
+        """Every worker with a current heartbeat (this one's load is exact; others' up to a beat old)."""
+        out = []
+        for w in await self.state.workers():
+            mine = w["id"] == self.worker_id
+            out.append(
+                WorkerInfo(
+                    id=w["id"],
+                    url=w.get("url", ""),
+                    capacity=int(w.get("capacity", 0)),
+                    active=len(self._live) if mine else int(w.get("active", 0)),
+                    reserved=await self.state.reserved(w["id"]),
+                    draining=self.draining if mine else w.get("draining") == "1",
+                )
+            )
+        return out
+
+    async def this_worker(self) -> WorkerInfo:
+        await self.heartbeat()
+        return next(w for w in await self.workers() if w.id == self.worker_id)
+
+    async def _choose_worker(self) -> WorkerInfo:
+        await self.heartbeat()
+        # A worker without a URL can only take sessions created on it.
+        open_ = [w for w in await self.workers() if w.free > 0 and (w.url or w.id == self.worker_id)]
+        if not open_:
+            raise SessionError(503, "No free capacity: every voice worker is full or draining")
+        return max(open_, key=lambda w: (w.free, w.id == self.worker_id))
+
+    async def start_registry(self) -> None:
+        await self.heartbeat()
+        self._registry_task = asyncio.create_task(self._registry_loop(), name="worker-registry")
+
+    async def _registry_loop(self) -> None:
+        beat = 0
+        while True:
+            await asyncio.sleep(self.settings.heartbeat_secs)
+            beat += 1
+            try:
+                await self.heartbeat()
+                if beat % 6 == 0:
+                    await self.reap_lost_sessions()
+            except Exception:
+                logger.exception("worker registry update failed")
+
+    async def reap_lost_sessions(self) -> int:
+        """Mark calls whose worker stopped heartbeating as failed. Returns how many."""
+        alive = {w.id for w in await self.workers()}
+        lost = 0
+        for session_id in await self.state.active_ids():
+            if session_id in self._live:
+                continue
+            live = await self.state.get(session_id) or {}
+            owner = live.get("worker")
+            if live.get("status") in LIVE and owner and (owner == self.worker_id or owner not in alive):
+                await self._mark_lost(session_id, owner)
+                lost += 1
+        return lost
+
+    async def _mark_lost(self, session_id: str, owner: Optional[str]) -> None:
+        logger.warning(f"[{session_id}] worker {owner} is gone; marking the session failed")
+        await self._update(
+            session_id,
+            status="failed",
+            end_reason="worker_lost",
+            error=f"The worker running this call ({owner}) stopped",
+            ended_at=utcnow(),
+        )
+        await self.state.delete(session_id)
+
+    # -- routing between workers ---------------------------------------------------------
+
+    async def remote_owner(self, session_id: str) -> Optional[WorkerInfo]:
+        """The other, reachable worker that owns this session; None means handle it here.
+
+        A session whose owner is gone is handled here too: a call that never
+        connected is taken over, a running one is recorded as lost.
+        """
+        if session_id in self._live:
+            return None
+        owner = ((await self.state.get(session_id)) or {}).get("worker")
+        if not owner or owner == self.worker_id:
+            return None
+        return next((w for w in await self.workers() if w.id == owner and w.url), None)
+
+    async def forward(
+        self, worker: WorkerInfo, method: str, path: str, body: bytes, headers: Optional[Mapping[str, str]] = None
+    ) -> tuple[int, bytes]:
+        """Send a signalling request on to the worker that owns the session (with its credentials)."""
+        if self._http is None:
+            self._http = httpx.AsyncClient()
+        try:
+            r = await self._http.request(
+                method,
+                worker.url + path,
+                content=body,
+                headers={**(headers or {}), "content-type": "application/json", FORWARDED: self.worker_id},
+                timeout=30,
+            )
+        except httpx.HTTPError as e:
+            raise SessionError(502, f"Worker {worker.id} can't be reached: {type(e).__name__}") from e
+        return r.status_code, r.content
+
+    # -- draining ---------------------------------------------------------------------
+
+    async def drain(self, *, wait: bool = False, timeout: Optional[float] = None) -> bool:
+        """Take no new sessions. With `wait`, return once live and reserved calls are done
+        (or `timeout` passes); returns whether none are left."""
+        if not self.draining:
+            self.draining = True
+            logger.info(f"worker {self.worker_id} draining ({len(self._live)} live calls)")
+        await self.heartbeat()
+        if not wait:
+            return not self._live
+        return await self._wait_for_calls(self.settings.drain_timeout_secs if timeout is None else timeout)
+
+    async def _wait_for_calls(self, timeout: float, *, include_reserved: bool = True) -> bool:
+        loop = asyncio.get_running_loop()
+        deadline = loop.time() + timeout
+        while loop.time() < deadline:
+            if not self._live and not (include_reserved and await self.state.reserved(self.worker_id)):
+                return True
+            await asyncio.sleep(0.25)
+        return not self._live
+
     # -- create ----------------------------------------------------------------
 
     async def create(self, db: AsyncSession, agent: Agent, metadata: Optional[dict[str, Any]] = None) -> Session:
-        if self.active_count >= self.settings.max_sessions:
-            raise SessionError(503, f"This server is at its limit of {self.settings.max_sessions} live sessions")
         config = AgentConfig(**agent.config)
         try:
             for slot in ("stt", "llm", "tts"):
                 check_service(slot, config, secrets=self.secrets)  # type: ignore[arg-type]
         except ProviderError as e:
             raise SessionError(400, f"Agent can't start: {e}") from e
+        worker = await self._choose_worker()
 
         row = Session(
             workspace_id=agent.workspace_id,
@@ -122,7 +298,8 @@ class SessionManager:
         db.add(row)
         await db.commit()
         await db.refresh(row)
-        await self.state.put(row.id, {"status": "created", "agent_id": agent.id})
+        await self.state.reserve(worker.id, row.id, self.settings.reservation_ttl_secs)
+        await self.state.put(row.id, {"status": "created", "agent_id": agent.id, "worker": worker.id})
         return row
 
     # -- WebRTC signalling -------------------------------------------------------
@@ -148,6 +325,8 @@ class SessionManager:
                 raise SessionError(404, "Unknown peer connection for this session")
         elif session_id in self._live:
             raise SessionError(409, "Session already has a connection")
+        elif self.active_count >= self.settings.max_sessions:
+            raise SessionError(503, f"This worker is at its limit of {self.settings.max_sessions} live sessions")
 
         agent_config = row.agent_config
 
@@ -192,7 +371,7 @@ class SessionManager:
 
         async def on_connected() -> None:
             await self._update(session_id, status="active", started_at=utcnow())
-            await self.state.put(session_id, {"status": "active", "host": HOST})
+            await self.state.put(session_id, {"status": "active", "worker": self.worker_id})
 
         async def on_message(role: str, content: str, meta: dict[str, Any]) -> None:
             nonlocal seq
@@ -212,7 +391,10 @@ class SessionManager:
 
         status, reason, error = "ended", "completed", None
         try:
-            await self.state.put(session_id, {"status": "connecting", "host": HOST})
+            owner = ((await self.state.get(session_id)) or {}).get("worker") or self.worker_id
+            await self.state.release(owner, session_id)
+            await self.state.put(session_id, {"status": "connecting", "worker": self.worker_id})
+            await self._beat()
             await self._runner(
                 VoiceAgent(AgentConfig(**agent_config)),
                 transport,
@@ -248,6 +430,14 @@ class SessionManager:
             for pc_id in live.pc_ids:
                 self._pc_sessions.pop(pc_id, None)
             logger.info(f"[{session_id}] session {status} ({reason})")
+            await self._beat()
+
+    async def _beat(self) -> None:
+        """Publish the new load right away (best effort; the loop retries)."""
+        try:
+            await self.heartbeat()
+        except Exception:
+            logger.exception("worker heartbeat failed")
 
     async def end(self, session_id: str) -> None:
         live = self._live.get(session_id)
@@ -260,13 +450,25 @@ class SessionManager:
                     live.task.cancel()
             return
         row = await self._load(session_id)
+        owner = ((await self.state.get(session_id)) or {}).get("worker")
         if row.status == "created":  # never connected
             await self._update(session_id, status="ended", end_reason="ended_by_api", ended_at=utcnow())
+            await self.state.release(owner or self.worker_id, session_id)
             await self.state.delete(session_id)
         elif row.status == "active":
-            raise SessionError(409, "Session is running on another API process")
+            if owner and owner != self.worker_id and owner in {w.id for w in await self.workers()}:
+                raise SessionError(409, f"Session is running on worker {owner}, which has no WORKER_URL")
+            await self._mark_lost(session_id, owner)
 
     async def shutdown(self) -> None:
+        """Stop taking sessions, let live calls finish (up to drain_timeout_secs), then stop the rest."""
+        self.draining = True
+        await self._beat()
+        if self._live:
+            logger.info(f"shutting down: waiting up to {self.settings.drain_timeout_secs:.0f}s for {len(self._live)} calls")
+            await self._wait_for_calls(self.settings.drain_timeout_secs, include_reserved=False)
+        if self._registry_task is not None:
+            self._registry_task.cancel()
         for live in list(self._live.values()):
             await live.control.stop()
         tasks = [live.task for live in self._live.values() if live.task]
@@ -274,6 +476,12 @@ class SessionManager:
             await asyncio.wait(tasks, timeout=10)
         if self._webrtc is not None:
             await self._webrtc.close()
+        try:
+            await self.state.remove_worker(self.worker_id)
+        except Exception:
+            logger.exception("could not leave the worker registry")
+        if self._http is not None and self._own_http:
+            await self._http.aclose()
 
     # -- db helpers -----------------------------------------------------------------
 

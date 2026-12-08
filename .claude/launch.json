@@ -6,6 +6,26 @@
       "runtimeExecutable": "uv",
       "runtimeArgs": ["run", "uvicorn", "src.main:app", "--port", "8000"],
       "port": 8000
+    },
+    {
+      "name": "redis",
+      "runtimeExecutable": "redis-server",
+      "runtimeArgs": ["--port", "6390", "--save", "", "--appendonly", "no"],
+      "port": 6390
+    },
+    {
+      "name": "worker-1",
+      "runtimeExecutable": "env",
+      "runtimeArgs": ["REDIS_URL=redis://localhost:6390/0", "WORKER_ID=w1", "WORKER_URL=http://localhost:8000", "MAX_SESSIONS=2", "SESSION_TOKEN_SECRET=local-dev-only",
+                      "uv", "run", "uvicorn", "src.main:app", "--port", "8000"],
+      "port": 8000
+    },
+    {
+      "name": "worker-2",
+      "runtimeExecutable": "env",
+      "runtimeArgs": ["REDIS_URL=redis://localhost:6390/0", "WORKER_ID=w2", "WORKER_URL=http://localhost:8001", "MAX_SESSIONS=2", "SESSION_TOKEN_SECRET=local-dev-only",
+                      "uv", "run", "uvicorn", "src.main:app", "--port", "8001"],
+      "port": 8001
     }
   ]
 }

@@ -12,6 +12,7 @@ from contextlib import asynccontextmanager
 from pathlib import Path
 from typing import Optional
 
+import httpx
 from dotenv import load_dotenv
 from fastapi import FastAPI
 from fastapi.middleware.cors import CORSMiddleware
@@ -24,7 +25,7 @@ load_dotenv(ROOT / "dev" / "dev.env")  # local keys; never overrides real env va
 load_dotenv(ROOT / ".env")
 
 from src.db import init_db, make_engine  # noqa: E402
-from src.routers import agents, client, sessions  # noqa: E402
+from src.routers import agents, client, sessions, workers  # noqa: E402
 from src.services.sessions import Runner, SessionManager  # noqa: E402
 from src.services.state import LiveStateStore, MemoryStateStore, RedisStateStore  # noqa: E402
 from src.settings import Settings  # noqa: E402
@@ -37,8 +38,10 @@ def create_app(
     state: Optional[LiveStateStore] = None,
     runner: Optional[Runner] = None,
     secrets: Optional[dict[str, str]] = None,
+    http: Optional[httpx.AsyncClient] = None,
 ) -> FastAPI:
-    """Build the app. Tests inject `state`, a fake `runner` and `secrets`."""
+    """Build the app. Tests inject `state`, a fake `runner`, `secrets` and the `http`
+    client workers use to forward requests to each other."""
     settings = settings or Settings()
 
     @asynccontextmanager
@@ -56,13 +59,18 @@ def create_app(
         app.state.engine = engine
         app.state.db = async_sessionmaker(engine, expire_on_commit=False)
         kwargs = {"runner": runner} if runner else {}
-        app.state.manager = SessionManager(
-            app.state.db, store, settings, secrets=secrets, enable_tracing=setup_tracing(), **kwargs
+        manager = app.state.manager = SessionManager(
+            app.state.db, store, settings, secrets=secrets, enable_tracing=setup_tracing(), http=http, **kwargs
         )
+        await manager.start_registry()
         logger.info(
-            f"DhvaniOS API ready: db={engine.url.get_backend_name()}, "
+            f"DhvaniOS API ready: worker={manager.worker_id}, db={engine.url.get_backend_name()}, "
             f"state={'redis' if settings.redis_url and state is None else 'memory'}"
         )
+        if manager.tokens.generated and settings.worker_url:
+            logger.warning("SESSION_TOKEN_SECRET isn't set: workers won't accept each other's session tokens")
+        if settings.redis_url and not settings.worker_url:
+            logger.warning("REDIS_URL is set but WORKER_URL isn't: other workers can't send this one sessions")
         try:
             yield
         finally:
@@ -78,6 +86,7 @@ def create_app(
     app.include_router(agents.router)
     app.include_router(sessions.router)
     app.include_router(client.router)
+    app.include_router(workers.router)
 
     @app.get("/", include_in_schema=False)
     async def root():

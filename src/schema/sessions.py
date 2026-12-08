@@ -24,6 +24,10 @@ class SessionCreated(BaseModel):
     offer_url: str
     """POST the WebRTC SDP offer here; PATCH it with trickled ICE candidates."""
     ice_servers: list[IceServer]
+    session_token: str
+    """Give this to the front end. It sends `Authorization: Bearer <token>` on the offer, ICE
+    and end requests. Good for this session only; connect before `session_token_expires_at`."""
+    session_token_expires_at: datetime
 
 
 class SessionRead(BaseModel):

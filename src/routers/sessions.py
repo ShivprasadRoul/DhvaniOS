@@ -1,10 +1,19 @@
-"""Sessions: create, WebRTC signalling, status, transcript, end."""
+"""Sessions: create, WebRTC signalling, status, transcript, end.
+
+Connecting (offer, ICE) and ending need the session's token: `Authorization:
+Bearer <session_token>` from POST /sessions, or the cookie /start sets for
+Pipecat's prebuilt client. See src/services/tokens.py.
+
+Signalling and end requests for a session owned by another worker are
+forwarded to it, so any worker behind the load balancer can take them.
+"""
 
 from __future__ import annotations
 
+from datetime import datetime, timezone
 from typing import Annotated, Any, Optional
 
-from fastapi import APIRouter, Body, Depends, HTTPException, Query, status
+from fastapi import APIRouter, Body, Depends, HTTPException, Query, Request, Response, status
 from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -12,15 +21,51 @@ from src.deps import get_db, get_manager
 from src.models.tables import Message, Session
 from src.routers.agents import load_agent
 from src.schema.sessions import MessageRead, SessionCreate, SessionCreated, SessionList, SessionRead
-from src.services.sessions import SessionError, SessionManager
+from src.services.sessions import FORWARDED, SessionError, SessionManager
+from src.services.tokens import TokenError
 
 router = APIRouter(prefix="/sessions", tags=["sessions"])
 Db = Annotated[AsyncSession, Depends(get_db)]
 Manager = Annotated[SessionManager, Depends(get_manager)]
+TOKEN_COOKIE = "dhvani_session_token"
+PASSED_ON = ("authorization", "cookie")
+"""Request headers a forwarding worker passes to the owner, so it can check the token too."""
 
 
 def _http(e: SessionError) -> HTTPException:
     return HTTPException(e.status_code, e.detail)
+
+
+def request_token(request: Request) -> Optional[str]:
+    scheme, _, value = request.headers.get("authorization", "").partition(" ")
+    if scheme.lower() == "bearer" and value.strip():
+        return value.strip()
+    return request.cookies.get(TOKEN_COOKIE)
+
+
+def check_token(request: Request, manager: SessionManager, session_id: str, *, allow_expired: bool = False) -> None:
+    """401 unless the request carries this session's token (expiry only matters for connecting)."""
+    if not manager.settings.require_session_token:
+        return
+    try:
+        manager.tokens.verify(request_token(request), session_id, allow_expired=allow_expired)
+    except TokenError as e:
+        raise HTTPException(status.HTTP_401_UNAUTHORIZED, str(e), headers={"WWW-Authenticate": "Bearer"}) from e
+
+
+async def forwarded(request: Request, session_id: str, manager: SessionManager) -> Optional[Response]:
+    """The owner's response if another worker owns this session; None to handle it here."""
+    if request.headers.get(FORWARDED):
+        return None
+    owner = await manager.remote_owner(session_id)
+    if owner is None:
+        return None
+    try:
+        passed = {k: v for k, v in request.headers.items() if k in PASSED_ON}
+        code, content = await manager.forward(owner, request.method, request.url.path, await request.body(), passed)
+    except SessionError as e:
+        raise _http(e) from e
+    return Response(content=content, status_code=code, media_type="application/json")
 
 
 async def to_read(row: Session, manager: SessionManager) -> SessionRead:
@@ -54,11 +99,14 @@ async def create_session(body: SessionCreate, db: Db, manager: Manager):
         row = await manager.create(db, agent, body.metadata)
     except SessionError as e:
         raise _http(e) from e
+    token, expires = manager.tokens.issue(row.id)
     return SessionCreated(
         session_id=row.id,
         status=row.status,
         offer_url=f"/sessions/{row.id}/api/offer",
         ice_servers=manager.ice_servers(),  # type: ignore[arg-type]
+        session_token=token,
+        session_token_expires_at=datetime.fromtimestamp(expires, tz=timezone.utc),
     )
 
 
@@ -94,8 +142,12 @@ async def get_messages(session_id: str, db: Db):
 
 
 @router.post("/{session_id}/end", response_model=SessionRead)
-async def end_session(session_id: str, db: Db, manager: Manager):
+async def end_session(session_id: str, request: Request, db: Db, manager: Manager):
+    """Hang up. Needs the session's token (an expired one is fine: the call may be long)."""
     await load_session(db, session_id)
+    check_token(request, manager, session_id, allow_expired=True)
+    if (reply := await forwarded(request, session_id, manager)) is not None:
+        return reply
     try:
         await manager.end(session_id)
     except SessionError as e:
@@ -105,8 +157,14 @@ async def end_session(session_id: str, db: Db, manager: Manager):
 
 
 @router.post("/{session_id}/api/offer")
-async def webrtc_offer(session_id: str, manager: Manager, body: Annotated[dict[str, Any], Body()]):
-    """SDP offer -> answer. Same contract as Pipecat's runner, so Pipecat clients work unchanged."""
+async def webrtc_offer(session_id: str, request: Request, manager: Manager, body: Annotated[dict[str, Any], Body()]):
+    """SDP offer -> answer. Same contract as Pipecat's runner, so Pipecat clients work unchanged.
+
+    The first offer needs an unexpired token; renegotiating a connection (`pc_id` set) doesn't.
+    """
+    check_token(request, manager, session_id, allow_expired=bool(body.get("pc_id")))
+    if (reply := await forwarded(request, session_id, manager)) is not None:
+        return reply
     try:
         return await manager.offer(session_id, body)
     except SessionError as e:
@@ -114,7 +172,10 @@ async def webrtc_offer(session_id: str, manager: Manager, body: Annotated[dict[s
 
 
 @router.patch("/{session_id}/api/offer")
-async def webrtc_ice(session_id: str, manager: Manager, body: Annotated[dict[str, Any], Body()]):
+async def webrtc_ice(session_id: str, request: Request, manager: Manager, body: Annotated[dict[str, Any], Body()]):
+    check_token(request, manager, session_id, allow_expired=True)
+    if (reply := await forwarded(request, session_id, manager)) is not None:
+        return reply
     try:
         await manager.add_ice_candidates(session_id, body)
     except SessionError as e:

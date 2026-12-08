@@ -1,8 +1,13 @@
-"""Ephemeral per-session runtime state (status, last activity, which process runs it).
+"""Ephemeral runtime state: live sessions, the worker registry, slot reservations.
 
-Redis when REDIS_URL is set, so any API process can see every live session;
-an in-memory store otherwise (single process, local dev, tests). Postgres stays
-the record of truth; this is only what is happening right now.
+Redis when REDIS_URL is set, so every API process sees every live session and
+every worker; an in-memory store otherwise (single process, local dev, tests).
+Postgres stays the record of truth; this is only what is happening right now.
+
+Workers (API processes that run calls) heartbeat a hash that expires after
+`ttl_secs`, so a crashed worker drops out on its own. A session that has been
+given to a worker but has not connected yet holds a *reservation* on it, which
+also expires, so a client that never connects frees its slot.
 """
 
 from __future__ import annotations
@@ -12,6 +17,9 @@ from typing import Any, Optional, Protocol
 
 KEY = "dhvani:session:{}"
 ACTIVE = "dhvani:sessions:active"
+WORKER = "dhvani:worker:{}"
+WORKERS = "dhvani:workers"
+RESERVED = "dhvani:worker:{}:reserved"
 
 
 class LiveStateStore(Protocol):
@@ -23,6 +31,22 @@ class LiveStateStore(Protocol):
 
     async def active_ids(self) -> list[str]: ...
 
+    async def put_worker(self, worker_id: str, fields: dict[str, Any], ttl_secs: float) -> None: ...
+
+    async def remove_worker(self, worker_id: str) -> None: ...
+
+    async def workers(self) -> list[dict[str, str]]:
+        """Workers whose heartbeat has not expired, each with its "id"."""
+        ...
+
+    async def reserve(self, worker_id: str, session_id: str, ttl_secs: float) -> None: ...
+
+    async def release(self, worker_id: str, session_id: str) -> None: ...
+
+    async def reserved(self, worker_id: str) -> int:
+        """Reservations on this worker that have not expired."""
+        ...
+
     async def close(self) -> None: ...
 
 
@@ -33,6 +57,8 @@ def _stamp(fields: dict[str, Any]) -> dict[str, str]:
 class MemoryStateStore:
     def __init__(self) -> None:
         self._data: dict[str, dict[str, str]] = {}
+        self._workers: dict[str, tuple[dict[str, str], float]] = {}
+        self._reserved: dict[str, dict[str, float]] = {}
 
     async def put(self, session_id: str, fields: dict[str, Any]) -> None:
         self._data.setdefault(session_id, {}).update(_stamp(fields))
@@ -47,8 +73,36 @@ class MemoryStateStore:
     async def active_ids(self) -> list[str]:
         return list(self._data)
 
+    async def put_worker(self, worker_id: str, fields: dict[str, Any], ttl_secs: float) -> None:
+        self._workers[worker_id] = (_stamp(fields), time.time() + ttl_secs)
+
+    async def remove_worker(self, worker_id: str) -> None:
+        self._workers.pop(worker_id, None)
+        self._reserved.pop(worker_id, None)
+
+    async def workers(self) -> list[dict[str, str]]:
+        now = time.time()
+        for wid in [w for w, (_, exp) in self._workers.items() if exp <= now]:
+            del self._workers[wid]
+        return [{**fields, "id": wid} for wid, (fields, _) in sorted(self._workers.items())]
+
+    async def reserve(self, worker_id: str, session_id: str, ttl_secs: float) -> None:
+        self._reserved.setdefault(worker_id, {})[session_id] = time.time() + ttl_secs
+
+    async def release(self, worker_id: str, session_id: str) -> None:
+        self._reserved.get(worker_id, {}).pop(session_id, None)
+
+    async def reserved(self, worker_id: str) -> int:
+        now = time.time()
+        held = self._reserved.get(worker_id, {})
+        for sid in [s for s, exp in held.items() if exp <= now]:
+            del held[sid]
+        return len(held)
+
     async def close(self) -> None:
         self._data.clear()
+        self._workers.clear()
+        self._reserved.clear()
 
 
 class RedisStateStore:
@@ -89,6 +143,50 @@ class RedisStateStore:
         if stale:
             await self.redis.srem(ACTIVE, *stale)
         return live
+
+    async def put_worker(self, worker_id: str, fields: dict[str, Any], ttl_secs: float) -> None:
+        key = WORKER.format(worker_id)
+        async with self.redis.pipeline(transaction=True) as pipe:
+            pipe.hset(key, mapping=_stamp(fields))
+            pipe.pexpire(key, int(ttl_secs * 1000))
+            pipe.sadd(WORKERS, worker_id)
+            await pipe.execute()
+
+    async def remove_worker(self, worker_id: str) -> None:
+        async with self.redis.pipeline(transaction=True) as pipe:
+            pipe.delete(WORKER.format(worker_id), RESERVED.format(worker_id))
+            pipe.srem(WORKERS, worker_id)
+            await pipe.execute()
+
+    async def workers(self) -> list[dict[str, str]]:
+        out, gone = [], []
+        for wid in sorted(await self.redis.smembers(WORKERS)):
+            fields = await self.redis.hgetall(WORKER.format(wid))
+            if fields:
+                out.append({**fields, "id": wid})
+            else:
+                gone.append(wid)  # heartbeat expired: crashed or killed
+        if gone:
+            await self.redis.srem(WORKERS, *gone)
+        return out
+
+    async def reserve(self, worker_id: str, session_id: str, ttl_secs: float) -> None:
+        key = RESERVED.format(worker_id)
+        async with self.redis.pipeline(transaction=True) as pipe:
+            pipe.zadd(key, {session_id: time.time() + ttl_secs})
+            pipe.pexpire(key, int(ttl_secs * 2000))
+            await pipe.execute()
+
+    async def release(self, worker_id: str, session_id: str) -> None:
+        await self.redis.zrem(RESERVED.format(worker_id), session_id)
+
+    async def reserved(self, worker_id: str) -> int:
+        key = RESERVED.format(worker_id)
+        async with self.redis.pipeline(transaction=True) as pipe:
+            pipe.zremrangebyscore(key, "-inf", time.time())
+            pipe.zcard(key)
+            _, count = await pipe.execute()
+        return int(count)
 
     async def close(self) -> None:
         await self.redis.aclose()

@@ -36,6 +36,10 @@ Tracking doc for build-out across phases. Check items off as they land.
 - [x] Redis for ephemeral session/runtime state — in-memory fallback without `REDIS_URL`
 - [ ] `StorageProvider` interface + one implementation (S3 or MinIO)
 - [x] Docker Compose for local self-host (Postgres, Redis, API) — not yet run (Docker engine was off)
+- [x] Several workers: registry in Redis, placement by free slots, signalling forwarded to the owning worker, drain on SIGTERM / `POST /worker/drain`, lost-worker cleanup, `GET /cluster` for autoscaling (verified live with two workers and real Redis; not yet on Kubernetes)
+- [ ] Load test: calls per core with real providers
+- [x] Session tokens: `POST /sessions` returns a signed per-session token the front end sends as `Authorization: Bearer` to connect or hang up (cookie for the prebuilt UI); verified live with the test page and the prebuilt client
+- [ ] API keys for the management API (agents, creating and reading sessions)
 - [x] Basic OpenTelemetry tracing on the conversation pipeline — Pipecat tracing via OTLP when `OTEL_EXPORTER_OTLP_ENDPOINT` is set; not yet run against a collector
 
 ---

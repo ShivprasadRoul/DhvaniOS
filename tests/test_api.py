@@ -41,7 +41,7 @@ async def fake_runner(agent, transport: FakeCall, *, hooks: SessionHooks, contro
 
 @pytest.fixture
 async def api(tmp_path):
-    settings = Settings(database_url=f"sqlite+aiosqlite:///{tmp_path}/test.db", serve_client=False, max_sessions=2)
+    settings = Settings(database_url=f"sqlite+aiosqlite:///{tmp_path}/test.db", serve_client=False, max_sessions=2, drain_timeout_secs=1, session_token_secret="test-secret")
     app = create_app(settings, state=MemoryStateStore(), runner=fake_runner, secrets=KEYS)
     async with app.router.lifespan_context(app):
         transport = httpx.ASGITransport(app=app)
@@ -57,6 +57,11 @@ AGENT = {
     "stt": {"provider": "deepgram"},
     "tts": {"provider": "elevenlabs", "voice": "abc"},
 }
+
+
+def auth(api, session_id: str) -> dict:
+    """The session's token, as the front end would send it."""
+    return {"Authorization": f"Bearer {api.app.state.manager.tokens.issue(session_id)[0]}"}
 
 
 async def new_agent(api, **overrides) -> dict:
@@ -142,7 +147,7 @@ async def test_session_lifecycle_and_transcript(api):
         (2, "user", "What's the weather?"),
     ]
 
-    ended = (await api.post(f"/sessions/{session_id}/end")).json()
+    ended = (await api.post(f"/sessions/{session_id}/end", headers=auth(api, session_id))).json()
     assert ended["status"] == "ended" and ended["end_reason"] == "ended_by_api"
     assert ended["ended_at"] and ended["live"] is None
     assert not api.app.state.manager.is_live(session_id)
@@ -183,16 +188,16 @@ async def test_unknown_agent_and_session_404(api):
 async def test_end_before_connect_and_offer_after_end(api):
     agent = await new_agent(api)
     session_id = (await api.post("/sessions", json={"agent_id": agent["id"]})).json()["session_id"]
-    ended = (await api.post(f"/sessions/{session_id}/end")).json()
+    ended = (await api.post(f"/sessions/{session_id}/end", headers=auth(api, session_id))).json()
     assert ended["status"] == "ended" and ended["end_reason"] == "ended_by_api"
-    r = await api.post(f"/sessions/{session_id}/api/offer", json={"sdp": "v=0", "type": "offer"})
+    r = await api.post(f"/sessions/{session_id}/api/offer", json={"sdp": "v=0", "type": "offer"}, headers=auth(api, session_id))
     assert r.status_code == 409
 
 
 async def test_ice_patch_for_unknown_peer_is_404(api):
     agent = await new_agent(api)
     session_id = (await api.post("/sessions", json={"agent_id": agent["id"]})).json()["session_id"]
-    r = await api.patch(f"/sessions/{session_id}/api/offer", json={"pc_id": "x", "candidates": []})
+    r = await api.patch(f"/sessions/{session_id}/api/offer", json={"pc_id": "x", "candidates": []}, headers=auth(api, session_id))
     assert r.status_code == 404
 
 
@@ -203,14 +208,14 @@ async def test_capacity_limit(api):
     r = await api.post("/sessions", json={"agent_id": agent["id"]})
     assert r.status_code == 503
     for i in ids:
-        await api.post(f"/sessions/{i}/end")
+        await api.post(f"/sessions/{i}/end", headers=auth(api, i))
 
 
 async def test_list_sessions_filters(api):
     a, b = await new_agent(api), await new_agent(api, name="B")
     await api.post("/sessions", json={"agent_id": a["id"]})
     s2 = (await api.post("/sessions", json={"agent_id": b["id"]})).json()["session_id"]
-    await api.post(f"/sessions/{s2}/end")
+    await api.post(f"/sessions/{s2}/end", headers=auth(api, s2))
     assert (await api.get("/sessions", params={"agent_id": a["id"]})).json()["total"] == 1
     ended = (await api.get("/sessions", params={"status": "ended"})).json()
     assert ended["total"] == 1 and ended["items"][0]["id"] == s2

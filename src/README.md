@@ -27,9 +27,17 @@ the environment; locally `dev/dev.env` and `.env` are loaded if present.
 | Variable | Default | |
 |---|---|---|
 | `DATABASE_URL` | `sqlite+aiosqlite:///./dhvani.db` | `postgresql://...` is switched to asyncpg |
-| `REDIS_URL` | unset → in-memory | live session state shared across API processes |
+| `REDIS_URL` | unset → in-memory | live session state and the worker registry, shared across processes |
 | `ICE_SERVERS` | unset | comma-separated STUN/TURN URLs for WebRTC clients |
 | `MAX_SESSIONS` | `20` | concurrent voice sessions per process (503 beyond) |
+| `WORKER_ID` | hostname:pid | this process's name in the worker registry (a pod name works well) |
+| `WORKER_URL` | unset | where other processes reach this one, e.g. `http://10.0.1.5:8000`; needed to run several |
+| `WORKER_HEARTBEAT_SECS` | `5` | registry heartbeat; a worker that misses 3 is treated as gone |
+| `SESSION_RESERVATION_SECS` | `60` | how long a new session holds a slot before its client connects |
+| `DRAIN_TIMEOUT_SECS` | `900` | on shutdown or drain, how long live calls may run before being stopped |
+| `SESSION_TOKEN_SECRET` | random per process | signs session tokens; set the same value on every worker |
+| `SESSION_TOKEN_TTL_SECS` | `600` | how long a front end has to connect with its token |
+| `REQUIRE_SESSION_TOKEN` | `1` | `0` turns the token check off (local experiments only) |
 | `SESSION_IDLE_TIMEOUT_SECS` | `300` | end a call after this long with no audio activity |
 | `SESSION_STATE_TTL_SECS` | `3600` | Redis expiry for a session's live state |
 | `DEFAULT_WORKSPACE` | `default` | workspace for agents created without one |
@@ -81,20 +89,51 @@ A custom agent behind HTTP plugs into the LLM slot with
 ### Sessions
 
 ```
-POST  /sessions {agent_id, metadata?}     -> {session_id, offer_url, ice_servers}   (keys checked: 400 if missing)
-POST  /sessions/{id}/api/offer {sdp,type} -> SDP answer; the agent starts on this connection
-PATCH /sessions/{id}/api/offer            -> trickled ICE candidates {pc_id, candidates}
+POST  /sessions {agent_id, metadata?}     -> {session_id, offer_url, ice_servers, session_token, session_token_expires_at}
+POST  /sessions/{id}/api/offer {sdp,type} -> SDP answer; the agent starts on this connection     [token]
+PATCH /sessions/{id}/api/offer            -> trickled ICE candidates {pc_id, candidates}       [token]
 GET   /sessions/{id}                      -> status + live state (Redis)
 GET   /sessions/{id}/messages             -> transcript, in order
-POST  /sessions/{id}/end                  -> hang up from the server
+POST  /sessions/{id}/end                  -> hang up from the server                           [token]
 GET   /sessions?agent_id=&status=         -> list
 ```
 
 Status: `created` → `active` (client connected, greeting spoken) → `ended` (`end_reason`:
-`completed`, `ended_by_agent`, `ended_by_api`, `server_shutdown`) or `failed` (`error` holds the cause).
+`completed`, `ended_by_agent`, `ended_by_api`, `server_shutdown`) or `failed` (`error` holds the
+cause; `end_reason` `worker_lost` when the process running the call died).
 
 The signalling contract is Pipecat's, so any Pipecat client SDK (JS, React, iOS, Android)
 connects with `startBotParams` pointed at our endpoints, or with the offer URL directly.
+
+#### Session tokens
+
+Requests marked `[token]` need the session's token as `Authorization: Bearer <token>`
+(401 otherwise). Your backend creates the session and hands the front end only the
+session id, offer URL and token; the front end never sees API keys:
+
+```js
+// backend: POST /sessions {agent_id} -> { offer_url, session_token, ice_servers, ... }
+const client = new PipecatClient({ transport: new SmallWebRTCTransport({ iceServers }) });
+await client.connect({
+  webrtcRequestParams: {
+    endpoint: offer_url,
+    headers: new Headers({ Authorization: `Bearer ${session_token}` }),  // sent on the offer and every ICE request
+  },
+});
+```
+
+- A token opens one session only, and the front end must connect before it expires
+  (`SESSION_TOKEN_TTL_SECS`, 10 min). After that, ICE, renegotiation and end still accept
+  it, so long calls keep working.
+- A session takes one connection, so a leaked token can't be used to join a call
+  that's already running.
+- Tokens are signed, not stored. Any worker can check them if all share
+  `SESSION_TOKEN_SECRET`, and forwarded requests carry the token to the owner, which
+  checks it again.
+- `/start` (Pipecat's prebuilt UI) can't set headers, so it puts the token in an HttpOnly,
+  SameSite=strict cookie limited to `/sessions/{id}`.
+- The rest of the API (agents, `POST /sessions`, reading sessions) has no auth yet. Keep it
+  behind your backend or gateway until API keys exist.
 
 ### Browser test client
 
@@ -110,9 +149,69 @@ reply automatically, reply by hand, or not reply, to test the timeout. Typing
 works without a microphone. Pipecat's prebuilt UI can't run client tools. The
 page loads Pipecat's JS client from esm.sh, so it needs internet access.
 
-### Health
+### Health and workers
 
-`GET /health` → database and live-state checks plus the number of live sessions here.
+```
+GET  /health               database and live-state checks, live sessions on this process
+GET  /health/ready         200, or 503 while this worker drains (point the load balancer here)
+GET  /worker               this worker: capacity, active, reserved, free, draining
+POST /worker/drain?wait=1  take no new sessions; with wait, return once its calls are done
+GET  /cluster              every worker plus totals: capacity, in_use, free, utilization
+```
+
+## Running several workers
+
+Each call runs inside one API process, its *worker* (one Pipecat pipeline per call). To run
+more calls, run more workers against the same Postgres and Redis, each with its own
+`WORKER_ID` and a `WORKER_URL` the other workers can reach:
+
+- **Placement.** `POST /sessions` picks the worker with the most free slots and reserves a
+  slot there until the client connects (`SESSION_RESERVATION_SECS`). When every worker is
+  full or draining it returns 503.
+- **Forwarding.** The offer, ICE and end requests can reach any worker: one that doesn't own
+  the session forwards them to the owner. A plain round-robin load balancer works; no sticky
+  sessions. Only signalling is forwarded. Audio goes directly between the client and the
+  owner over WebRTC, so clients must reach each worker's UDP ports: give workers public IPs or
+  run a TURN server (`ICE_SERVERS`).
+- **Draining.** On SIGTERM a worker stops taking sessions, waits up to `DRAIN_TIMEOUT_SECS`
+  for its calls to end, then stops any left (`server_shutdown`). `POST /worker/drain?wait=1`
+  does the same without exiting, for a preStop hook.
+- **Crashes.** A worker that stops heartbeating drops out of the registry. Its calls are
+  marked `failed` / `worker_lost` by another worker within about 30 s, or at once by `POST /end`.
+
+The registry counts slots, so two `POST /sessions` racing for a worker's last slot can both
+win; the worker then refuses the extra offer with 503. Keep `MAX_SESSIONS` a little below
+what a process can really carry.
+
+### Autoscaling
+
+Scale on `in_use` from `GET /cluster` (live plus reserved calls), not on CPU. For example,
+with KEDA on Kubernetes:
+
+```yaml
+triggers:
+  - type: metrics-api
+    metadata:
+      url: http://dhvani-api/cluster
+      valueLocation: in_use
+      targetValue: "14"            # ~70% of MAX_SESSIONS=20 per pod
+```
+
+and on each pod:
+
+```yaml
+env:
+  - {name: WORKER_ID, valueFrom: {fieldRef: {fieldPath: metadata.name}}}
+  - {name: POD_IP, valueFrom: {fieldRef: {fieldPath: status.podIP}}}
+  - {name: WORKER_URL, value: "http://$(POD_IP):8000"}
+readinessProbe: {httpGet: {path: /health/ready, port: 8000}}
+lifecycle:
+  preStop: {exec: {command: ["curl", "-sXPOST", "localhost:8000/worker/drain?wait=1"]}}
+terminationGracePeriodSeconds: 960   # a bit more than DRAIN_TIMEOUT_SECS
+```
+
+Scale-in then waits for calls to finish instead of cutting them off. On AWS ECS, whose stop
+timeout is at most 2 minutes, use task scale-in protection while a task has calls instead.
 
 ## Layout
 
@@ -122,13 +221,12 @@ settings.py          environment settings
 db.py                async engine; SQLite enforces foreign keys too
 models/tables.py     workspaces, agents, sessions, messages
 schema/              request/response models
-routers/             agents, sessions (incl. WebRTC signalling), client (/start, test pages)
+routers/             agents, sessions (incl. WebRTC signalling and forwarding), client (/start,
+                     test pages), workers (/cluster, /worker, drain, readiness)
 static/              client tools test page
-services/sessions.py SessionManager: create, signalling, run, transcript, end
-services/state.py    live state: Redis or in-memory
+services/sessions.py SessionManager: placement, signalling, forwarding, run, transcript, end, drain
+services/state.py    live state, worker registry, reservations: Redis or in-memory
 telemetry.py         optional OpenTelemetry
 ```
 
-Each session runs in the API process that received its offer (one Pipecat pipeline per
-call). Scale out with more processes behind a load balancer that keeps a session's
-`/sessions/{id}/api/offer` requests on one process; Redis lets any process report on any session.
+See "Running several workers" for how sessions are spread across processes.
