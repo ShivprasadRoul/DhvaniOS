@@ -87,3 +87,12 @@ temp/
 htmlcov/
 coverage.xml
 *.cover
+
+# Local secrets (copy dev/dev.env.example)
+dev/dev.env
+
+# Spikes and experiments (local only)
+dev/*spike*/
+tests/test_*spike*.py
+
+*.db

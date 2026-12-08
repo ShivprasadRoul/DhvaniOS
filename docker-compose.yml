@@ -1,0 +1,52 @@
+# Local self-host: Postgres + Redis + API.
+#
+#   docker compose up -d                 # everything
+#   docker compose up -d postgres redis  # just the data stores; run the API on the host:
+#     DATABASE_URL=postgresql://dhvani:dhvani@localhost:5432/dhvani REDIS_URL=redis://localhost:6379/0 \
+#       uv run uvicorn src.main:app --reload
+#
+# Provider keys (OPENAI_API_KEY, ELEVENLABS_API_KEY, ...) come from .env next to this file.
+#
+# WebRTC note: media flows over UDP straight to the API container. On Linux, `network_mode: host`
+# for the api service works without a TURN server; on Docker Desktop (macOS/Windows), run the API
+# on the host for browser tests, or set ICE_SERVERS to a TURN server.
+
+services:
+  postgres:
+    image: postgres:17-alpine
+    environment:
+      POSTGRES_USER: dhvani
+      POSTGRES_PASSWORD: dhvani
+      POSTGRES_DB: dhvani
+    ports: ["5432:5432"]
+    volumes: [pgdata:/var/lib/postgresql/data]
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U dhvani -d dhvani"]
+      interval: 5s
+      timeout: 3s
+      retries: 10
+
+  redis:
+    image: redis:7-alpine
+    ports: ["6379:6379"]
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 5s
+      timeout: 3s
+      retries: 10
+
+  api:
+    build: .
+    ports: ["8000:8000"]
+    env_file:
+      - path: .env
+        required: false
+    environment:
+      DATABASE_URL: postgresql://dhvani:dhvani@postgres:5432/dhvani
+      REDIS_URL: redis://redis:6379/0
+    depends_on:
+      postgres: {condition: service_healthy}
+      redis: {condition: service_healthy}
+
+volumes:
+  pgdata:

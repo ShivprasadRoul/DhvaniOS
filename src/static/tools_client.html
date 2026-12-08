@@ -1,0 +1,265 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>DhvaniOS · client tools test</title>
+<script type="importmap">
+{
+  "imports": {
+    "@pipecat-ai/client-js": "https://esm.sh/@pipecat-ai/client-js@1",
+    "@pipecat-ai/small-webrtc-transport": "https://esm.sh/@pipecat-ai/small-webrtc-transport@1?external=@pipecat-ai/client-js"
+  }
+}
+</script>
+<style>
+  :root { color-scheme: light dark; --line: #8884; --muted: #888; --accent: #4f7cff; }
+  * { box-sizing: border-box; }
+  body { font: 14px/1.45 system-ui, sans-serif; margin: 0; padding: 20px; max-width: 1100px; margin-inline: auto; }
+  h1 { font-size: 18px; margin: 0 0 4px; }
+  .muted { color: var(--muted); }
+  .bar { display: flex; gap: 8px; align-items: center; flex-wrap: wrap; margin: 12px 0; }
+  button { font: inherit; padding: 6px 12px; border-radius: 6px; border: 1px solid var(--line); background: transparent; cursor: pointer; }
+  button.primary { background: var(--accent); color: white; border-color: var(--accent); }
+  button:disabled { opacity: .5; cursor: default; }
+  input[type=text], textarea, select { font: inherit; padding: 6px 8px; border-radius: 6px; border: 1px solid var(--line); background: transparent; }
+  textarea { width: 100%; font-family: ui-monospace, monospace; font-size: 12px; }
+  .grid { display: grid; grid-template-columns: 1fr 1fr; gap: 16px; }
+  @media (max-width: 800px) { .grid { grid-template-columns: 1fr; } }
+  section { border: 1px solid var(--line); border-radius: 8px; padding: 12px; min-height: 120px; }
+  section h2 { font-size: 13px; margin: 0 0 8px; text-transform: uppercase; letter-spacing: .04em; color: var(--muted); }
+  .tool { border-bottom: 1px solid var(--line); padding: 8px 0; }
+  .tool:last-child { border-bottom: 0; }
+  .call { border: 1px solid var(--line); border-radius: 6px; padding: 8px; margin-bottom: 8px; }
+  .call.waiting { border-color: var(--accent); }
+  .call .head { display: flex; justify-content: space-between; gap: 8px; }
+  code, pre { font-family: ui-monospace, monospace; font-size: 12px; }
+  pre { margin: 4px 0; white-space: pre-wrap; word-break: break-word; }
+  #log { max-height: 360px; overflow: auto; }
+  .msg { padding: 3px 0; }
+  .msg b { display: inline-block; min-width: 64px; }
+  .status { font-weight: 600; }
+</style>
+</head>
+<body>
+<h1>Client tools test · <span id="agent-name">…</span></h1>
+<div class="muted">The agent's client tools run here. Each call shows its arguments; reply automatically, by hand, or not at all (the agent then times out and recovers).</div>
+
+<div class="bar">
+  <button id="connect" class="primary">Connect</button>
+  <button id="disconnect" disabled>Hang up</button>
+  <label><input type="checkbox" id="mic" checked> Microphone</label>
+  <span class="status" id="status">idle</span>
+  <span class="muted" id="session"></span>
+</div>
+
+<div class="bar">
+  <input type="text" id="text" placeholder="Type to the agent (works without a microphone)" style="flex:1" disabled>
+  <button id="send" disabled>Send</button>
+</div>
+
+<div class="grid">
+  <section>
+    <h2>Client tools</h2>
+    <div id="tools"><span class="muted">loading…</span></div>
+  </section>
+  <section>
+    <h2>Calls from the agent</h2>
+    <div id="calls"><span class="muted" id="no-calls">none yet</span></div>
+  </section>
+</div>
+<section style="margin-top:16px">
+  <h2>Conversation</h2>
+  <div id="log"></div>
+</section>
+<audio id="bot-audio" autoplay></audio>
+
+<script type="module">
+import { PipecatClient } from "@pipecat-ai/client-js";
+import { SmallWebRTCTransport } from "@pipecat-ai/small-webrtc-transport";
+
+const agentId = location.pathname.split("/")[2];
+const $ = (id) => document.getElementById(id);
+const esc = (s) => String(s).replace(/[&<>"]/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;" })[c]);
+const pretty = (v) => JSON.stringify(v, null, 2);
+
+let client = null;
+const shown = new Set();  // agent sentences already logged for the current reply
+let tools = [];
+const modes = {};       // tool name -> "auto" | "manual" | "ignore"
+const replies = {};     // tool name -> JSON text used for auto/manual replies
+
+function log(who, text) {
+  const div = document.createElement("div");
+  div.className = "msg";
+  div.innerHTML = `<b>${esc(who)}</b> ${esc(text)}`;
+  $("log").appendChild(div);
+  $("log").scrollTop = $("log").scrollHeight;
+}
+
+function setStatus(s) { $("status").textContent = s; }
+
+async function loadAgent() {
+  const r = await fetch(`/agents/${agentId}`);
+  if (!r.ok) { $("agent-name").textContent = "agent not found"; $("connect").disabled = true; return; }
+  const agent = await r.json();
+  $("agent-name").textContent = agent.name;
+  tools = (agent.tools || []).filter((t) => t.type === "client");
+  const endCall = (agent.tools || []).find((t) => t.type === "end_call");
+  if (endCall) $("agent-name").textContent += ` · can hang up (${endCall.name})`;
+  if (!tools.length) {
+    $("tools").innerHTML = `<span class="muted">This agent has no client tools. Add some with PATCH /agents/${esc(agentId)} {"tools": [...]}</span>`;
+    return;
+  }
+  $("tools").innerHTML = "";
+  for (const t of tools) {
+    modes[t.name] = "auto";
+    replies[t.name] = pretty({ ok: true, note: `${t.name} done on screen` });
+    const div = document.createElement("div");
+    div.className = "tool";
+    div.innerHTML = `
+      <div class="head"><code><b>${esc(t.name)}</b></code>
+        <select data-mode="${esc(t.name)}">
+          <option value="auto">reply automatically</option>
+          <option value="manual">reply by hand</option>
+          <option value="ignore">don't reply (timeout)</option>
+        </select></div>
+      <div class="muted">${esc(t.description)} · timeout ${t.timeout_secs}s</div>
+      <details><summary class="muted">arguments schema / reply</summary>
+        <pre>${esc(pretty(t.parameters))}</pre>
+        <div class="muted">Reply sent back:</div>
+        <textarea rows="3" data-reply="${esc(t.name)}">${esc(replies[t.name])}</textarea>
+      </details>`;
+    $("tools").appendChild(div);
+  }
+  document.querySelectorAll("[data-mode]").forEach((el) => el.addEventListener("change", () => (modes[el.dataset.mode] = el.value)));
+  document.querySelectorAll("[data-reply]").forEach((el) => el.addEventListener("input", () => (replies[el.dataset.reply] = el.value)));
+}
+
+function parseReply(text) {
+  try { return JSON.parse(text); } catch { return text; }
+}
+
+function showCall(name, args) {
+  $("no-calls")?.remove();
+  const div = document.createElement("div");
+  div.className = "call waiting";
+  const time = new Date().toLocaleTimeString();
+  div.innerHTML = `<div class="head"><code><b>${esc(name)}</b></code><span class="muted">${time}</span></div>
+    <pre>${esc(pretty(args))}</pre><div class="state muted"></div>`;
+  $("calls").prepend(div);
+  return div;
+}
+
+function handlerFor(tool) {
+  return async ({ arguments: args }) => {
+    const card = showCall(tool.name, args);
+    const state = card.querySelector(".state");
+    const mode = modes[tool.name];
+    log("tool", `${tool.name}(${JSON.stringify(args)}) [${mode}]`);
+    if (mode === "ignore") {
+      state.textContent = `not answered — the agent times out after ${tool.timeout_secs}s`;
+      card.classList.remove("waiting");
+      return undefined; // no reply is sent
+    }
+    if (mode === "auto") {
+      const result = parseReply(replies[tool.name]);
+      state.innerHTML = `replied: <code>${esc(JSON.stringify(result))}</code>`;
+      card.classList.remove("waiting");
+      return result;
+    }
+    return await new Promise((resolve) => {
+      state.innerHTML = `<textarea rows="3">${esc(replies[tool.name])}</textarea><button>Send reply</button>`;
+      state.querySelector("button").onclick = () => {
+        const result = parseReply(state.querySelector("textarea").value);
+        state.innerHTML = `replied: <code>${esc(JSON.stringify(result))}</code>`;
+        card.classList.remove("waiting");
+        resolve(result);
+      };
+    });
+  };
+}
+
+async function connect() {
+  $("connect").disabled = true;
+  setStatus("creating session…");
+  const r = await fetch("/sessions", {
+    method: "POST",
+    headers: { "content-type": "application/json" },
+    body: JSON.stringify({ agent_id: agentId, metadata: { source: "tools-client" } }),
+  });
+  const body = await r.json();
+  if (!r.ok) { setStatus(`error: ${body.detail}`); $("connect").disabled = false; return; }
+  $("session").textContent = `session ${body.session_id}`;
+
+  const iceServers = body.ice_servers?.length ? body.ice_servers : [{ urls: ["stun:stun.l.google.com:19302"] }];
+  client = new PipecatClient({
+    transport: new SmallWebRTCTransport({ iceServers }),
+    enableMic: $("mic").checked,
+    enableCam: false,
+    callbacks: {
+      onConnected: () => setStatus("connected"),
+      onDisconnected: () => { setStatus("disconnected"); resetButtons(); showEndReason(body.session_id); },
+      onBotReady: () => { setStatus("ready"); $("text").disabled = false; $("send").disabled = false; },
+      onUserTranscript: (d) => d.final && log("you", d.text),
+      // bot-output repeats a sentence as speech progresses: show each once per reply.
+      onBotLlmStarted: () => shown.clear(),
+      onBotOutput: (d) => {
+        if (!d.text || d.aggregated_by === "word" || shown.has(d.text)) return;
+        shown.add(d.text);
+        log("agent", d.text);
+      },
+      onTrackStarted: (track, participant) => {
+        if (!participant?.local && track.kind === "audio") $("bot-audio").srcObject = new MediaStream([track]);
+      },
+      onError: (e) => log("error", JSON.stringify(e?.data ?? e)),
+    },
+  });
+  for (const t of tools) client.registerFunctionCallHandler(t.name, handlerFor(t));
+  $("disconnect").disabled = false;
+  setStatus("connecting…");
+  try {
+    // The session token from POST /sessions; the client sends it on the offer and every ICE request.
+    const headers = new Headers({ Authorization: `Bearer ${body.session_token}` });
+    await client.connect({ webrtcRequestParams: { endpoint: body.offer_url, headers } });
+  } catch (e) {
+    setStatus(`connect failed: ${e?.message ?? e}`);
+    resetButtons();
+  }
+}
+
+async function showEndReason(sessionId) {
+  for (let i = 0; i < 10; i++) {  // the server records the end a moment after the line drops
+    const s = await (await fetch(`/sessions/${sessionId}`)).json();
+    if (s.status !== "active" && s.status !== "created") {
+      setStatus(`${s.status} (${s.end_reason})`);
+      log("call", `${s.status}: ${s.end_reason}`);
+      return;
+    }
+    await new Promise((r) => setTimeout(r, 500));
+  }
+}
+
+function resetButtons() {
+  $("connect").disabled = false;
+  $("disconnect").disabled = true;
+  $("text").disabled = true;
+  $("send").disabled = true;
+}
+
+async function sendText() {
+  const text = $("text").value.trim();
+  if (!text || !client) return;
+  $("text").value = "";
+  log("you (typed)", text);
+  await client.sendText(text);
+}
+
+$("connect").onclick = connect;
+$("disconnect").onclick = async () => { await client?.disconnect(); resetButtons(); };
+$("send").onclick = sendText;
+$("text").addEventListener("keydown", (e) => e.key === "Enter" && sendText());
+loadAgent();
+</script>
+</body>
+</html>
